@@ -9,9 +9,10 @@
 #
 # Usage (from the repository root, in PowerShell):
 #   powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
+#   powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 -AppOnly
 #   powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 -Out custom-name.exe
 # The installer is named after the version (0.4.0 -> screencraft_0_4_0.exe), like the macOS .dmg.
-param([string]$Out = "")
+param([string]$Out = "", [switch]$AppOnly)
 
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
@@ -32,6 +33,22 @@ if (-not $env:INCLUDE) {
 }
 if (-not $env:INCLUDE) { throw "Visual C++ environment not found - install the 'Desktop development with C++' workload" }
 
+# A project-local Python environment can supply the native tools as wheels.
+$venv = Join-Path (Get-Location) ".venv"
+if (Test-Path "$venv\Scripts\cmake.exe") {
+    $env:PATH = "$venv\Scripts;$env:PATH"
+    if (-not $env:CMAKE_GENERATOR -and (Test-Path "$venv\Scripts\ninja.exe")) {
+        $env:CMAKE_GENERATOR = "Ninja"
+    }
+}
+if (-not $env:LIBCLANG_PATH -and (Test-Path "$venv\Lib\site-packages\clang\native\libclang.dll")) {
+    $env:LIBCLANG_PATH = "$venv\Lib\site-packages\clang\native"
+}
+if ($env:VisualStudioVersion -eq '15.0') {
+    # whisper.cpp uses M_PI, which the VS 2017 headers expose on opt-in.
+    $env:CXXFLAGS = "$env:CXXFLAGS /D_USE_MATH_DEFINES".Trim()
+}
+
 # CMake may be installed but not on this session's PATH yet.
 if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
     $cm = Join-Path $env:ProgramFiles "CMake\bin"
@@ -42,8 +59,13 @@ if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
 # CMake 4 dropped support for projects that declare an old minimum version (libopus does).
 $env:CMAKE_POLICY_VERSION_MINIMUM = "3.5"
 
-cargo build --release -p screencraft
+if ($AppOnly) {
+    cargo build --locked --release -p screencraft --bin screencraft -p screencraft-cli --bin screencraft-cli
+} else {
+    cargo build --locked --release -p screencraft -p screencraft-cli
+}
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+if ($AppOnly) { return }
 
 $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
 
@@ -58,10 +80,11 @@ if (-not $makensis) { throw "makensis not found - install NSIS first (winget ins
 
 if (-not $Out) { $Out = "screencraft_$($version -replace '\.', '_').exe" }
 $exe = (Resolve-Path "target\release\screencraft.exe").Path
+$cli = (Resolve-Path "target\release\screencraft-cli.exe").Path
 $ico = (Resolve-Path "assets\icons\icon.ico").Path
 $outPath = Join-Path (Get-Location) $Out
 
-& $makensis "/DVERSION=$version" "/DEXE_PATH=$exe" "/DICON_PATH=$ico" "/DOUT_FILE=$outPath" "scripts\installer.nsi"
+& $makensis "/DVERSION=$version" "/DEXE_PATH=$exe" "/DCLI_PATH=$cli" "/DICON_PATH=$ico" "/DOUT_FILE=$outPath" "scripts\installer.nsi"
 if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
 
 Write-Host ""

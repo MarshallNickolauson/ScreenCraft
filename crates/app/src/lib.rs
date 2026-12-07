@@ -13,6 +13,7 @@ pub mod music;
 pub mod permissions;
 pub mod prefs;
 pub mod recorder;
+mod recording_sessions;
 pub mod srt;
 pub mod whisper;
 pub mod theme;

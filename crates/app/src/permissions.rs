@@ -10,6 +10,28 @@ fn open_pane(url: &str) {
     let _ = crate::editor::open_url(url);
 }
 
+pub fn recording_settings(ctx: &egui::Context, mut enabled: bool, error: Option<&str>) -> (bool, Option<bool>) {
+    let mut open = true;
+    let mut change = None;
+    let builder = ViewportBuilder::default().with_title("Recording settings").with_inner_size([430.0, 205.0]).with_resizable(false);
+    ctx.show_viewport_immediate(ViewportId::from_hash_of("recording-settings"), builder, |ui, _| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(18)).show(ui, |ui| {
+            ui.heading("Agent access");
+            ui.add_space(8.0);
+            if ui.checkbox(&mut enabled, "Allow MCP recording control").changed() {
+                change = Some(enabled);
+            }
+            ui.label("Local agents can start and stop recording with the selected screen, camera and audio inputs. Turning this off stops and saves an active MCP recording.");
+            if let Some(message) = error {
+                ui.colored_label(DANGER, message);
+            }
+            if ui.button("Done").clicked() { open = false; }
+        });
+        if ui.ctx().input(|i| i.viewport().close_requested()) { open = false; }
+    });
+    (open, change)
+}
+
 /// Draw the window; returns false once the user is done with it.
 pub fn show(ctx: &egui::Context, rec: &mut Recorder) -> bool {
     let mut keep = true;

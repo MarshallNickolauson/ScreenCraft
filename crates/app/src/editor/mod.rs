@@ -182,6 +182,7 @@ pub struct EditorState {
     pub open_request: Option<std::path::PathBuf>,
     /// Raw video to open in the compressor window.
     pub compress_request: Option<std::path::PathBuf>,
+    pub recording_settings_request: bool,
     /// Waveform peaks (0..1, 3000 bins) of music files, filled in by a worker.
     pub music_peaks: HashMap<String, Arc<Vec<f32>>>,
     peaks_pending: std::collections::HashSet<String>,
@@ -273,6 +274,7 @@ impl EditorState {
             wants_back: false,
             open_request: None,
             compress_request: None,
+            recording_settings_request: false,
             music_peaks: HashMap::new(),
             peaks_pending: Default::default(),
             peaks_tx: ptx,
@@ -1221,6 +1223,9 @@ impl EditorState {
                 if r.clone().on_hover_text("Raw recording files").clicked() {
                     self.dialogs.raw = !self.dialogs.raw;
                     self.dialogs.raw_anchor = Some(r.rect);
+                }
+                if kit::pill(ui, Some("gear"), "Settings", false, false, false, None).on_hover_text("Recording settings").clicked() {
+                    self.recording_settings_request = true;
                 }
                 let upd = self.dialogs.update_available();
                 let label = if upd { "Update available" } else { "Updates" };

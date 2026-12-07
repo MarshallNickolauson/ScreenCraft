@@ -4,6 +4,8 @@
 use crate::editor::EditorState;
 use crate::prefs::Prefs;
 use crate::recorder::{Action, Evt, Mode, Phase, Recorder, BAR_H, BAR_W};
+use crate::recording_sessions::Sessions;
+use screencraft_control::{Command, Listener, Reply, Request};
 use eframe::egui::{self, Pos2, Vec2, ViewportBuilder, ViewportCommand, ViewportId};
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -20,6 +22,12 @@ struct EditorWin {
 pub struct App {
     prefs: Prefs,
     rec: Recorder,
+    control: Option<Listener>,
+    sessions: Sessions,
+    stop_on_start: bool,
+    show_settings: bool,
+    control_error: Option<String>,
+    last_consent_check: Instant,
     editors: Vec<EditorWin>,
     next_editor: u64,
     render_state: eframe::egui_wgpu::RenderState,
@@ -60,6 +68,9 @@ impl App {
         crate::theme::install(&cc.egui_ctx);
         let render_state = cc.wgpu_render_state.clone().expect("the wgpu renderer is required");
         let mut app = Self::build(&cc.egui_ctx, render_state, true);
+        if Prefs::mcp_allowed() {
+            app.open_control(&cc.egui_ctx);
+        }
         crate::updates::startup_check(cc.egui_ctx.clone());
         app.show_permissions = cfg!(target_os = "macos") && !app.rec.permissions.screen;
         app
@@ -155,6 +166,12 @@ impl App {
         rec.permissions = screencraft_capture::permissions();
         let mut app = Self {
             rec,
+            control: None,
+            sessions: Sessions::default(),
+            stop_on_start: false,
+            show_settings: false,
+            control_error: None,
+            last_consent_check: Instant::now(),
             prefs,
             editors: Vec::new(),
             next_editor: 0,
@@ -227,34 +244,54 @@ impl App {
     // ---- recording flow ---------------------------------------------------------------------
 
     /// Press Record: checks, then the 3-2-1 countdown, then capture starts.
-    fn begin_recording(&mut self, ctx: &egui::Context) {
+    fn begin_recording(&mut self, ctx: &egui::Context, from_mcp: bool) -> Result<(), &'static str> {
         if self.rec.phase != Phase::Idle {
-            return;
+            return Err("The recorder is busy");
         }
         // a talking-head video never looks at the screen
         if self.rec.mode != Mode::Camera && !self.rec.permissions.screen {
             self.show_permissions = true;
-            return;
+            return Err("Grant screen recording permission in ScreenCraft");
+        }
+        if from_mcp && ctx.input(|i| i.viewport().minimized == Some(true)) {
+            return Err("Restore the ScreenCraft recorder so its MCP recording indicator is visible");
         }
         if self.rec.mode == Mode::Camera && !self.prefs.camera {
             self.rec.show_error("Turn the camera on to record a talking-head video.");
-            return;
+            return Err("Turn the camera on in ScreenCraft to record a talking-head video");
         }
         if self.rec.mode == Mode::Window && self.rec.window.is_none() {
             self.rec.show_error("Choose a window to record (click Window).");
-            return;
+            return Err("Choose a window to record in ScreenCraft");
         }
         if self.rec.mode == Mode::Area && self.rec.area.is_none() {
             self.pick_area(ctx);
-            return;
+            return Err("Choose an area to record in ScreenCraft");
         }
         self.rec.close_menu();
+        if self.rec.started_by_mcp && !from_mcp {
+            ctx.send_viewport_cmd(ViewportCommand::Title("ScreenCraft".into()));
+        }
+        self.rec.started_by_mcp = from_mcp;
+        self.rec.mcp_banner_drawn = false;
+        self.stop_on_start = false;
+        if from_mcp {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(ViewportCommand::Title("ScreenCraft — MCP recording".into()));
+            self.applied = None;
+        }
         self.rec.phase = Phase::Countdown;
         self.rec.countdown_at = Some(Instant::now());
         ctx.request_repaint();
+        Ok(())
     }
 
     fn start_capture(&mut self, ctx: &egui::Context) {
+        if self.rec.mcp_indicator() && (!self.rec.mcp_banner_drawn || ctx.input(|i| i.viewport().visible() == Some(false))) {
+            self.rec.phase = Phase::Idle;
+            self.sessions.start_failed("ScreenCraft could not show the MCP recording indicator");
+            return;
+        }
         match self.rec.build_options(&self.prefs) {
             Ok(opts) => {
                 self.prefs.save();
@@ -263,6 +300,7 @@ impl App {
             }
             Err(e) => {
                 self.rec.phase = Phase::Idle;
+                self.sessions.start_failed(&e);
                 self.rec.show_error(e);
             }
         }
@@ -273,9 +311,15 @@ impl App {
         match self.rec.phase {
             Phase::Countdown => {
                 self.rec.phase = Phase::Idle;
+                self.sessions.start_failed("Recording countdown cancelled in ScreenCraft");
+            }
+            Phase::Starting if self.rec.started_by_mcp => {
+                self.sessions.start_failed("Recording stopped in ScreenCraft during startup");
+                self.stop_on_start = true;
             }
             Phase::Recording | Phase::Confirm => {
                 self.discard_after_stop = discard;
+                self.sessions.finishing(self.rec.elapsed_ms());
                 self.rec.phase = Phase::Finishing;
                 self.rec.controller.stop();
             }
@@ -292,17 +336,31 @@ impl App {
     }
 
     fn pump_events(&mut self, ctx: &egui::Context) {
-        while let Ok(evt) = self.rec.controller.rx.try_recv() {
+        loop {
+            let evt = match self.rec.controller.rx.try_recv() {
+                Ok(evt) => evt,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => match self.rec.phase {
+                    Phase::Starting => Evt::StartFailed("Recording controller closed during startup".into()),
+                    Phase::Recording | Phase::Confirm | Phase::Finishing => Evt::Stopped(Err("Recording controller closed before saving".into())),
+                    _ => break,
+                },
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+            };
             match evt {
-                Evt::Started { stats, width, height, encoder } => {
+                Evt::Started { stats, width, height, encoder, started_at } => {
                     self.rec.stats = Some(stats);
-                    self.rec.started_at = Some(Instant::now());
+                    self.rec.started_at = Some(started_at);
                     self.rec.size = (width, height);
                     self.rec.encoder = encoder;
                     self.rec.phase = Phase::Recording;
+                    self.sessions.started(self.rec.elapsed_ms());
+                    if std::mem::take(&mut self.stop_on_start) {
+                        self.finish_recording(ctx, false);
+                    }
                 }
                 Evt::StartFailed(e) => {
                     self.rec.phase = Phase::Idle;
+                    self.sessions.start_failed(&e);
                     self.rec.show_error(e);
                 }
                 Evt::Stopped(r) => {
@@ -310,6 +368,7 @@ impl App {
                     self.rec.stats = None;
                     self.rec.started_at = None;
                     let discard = std::mem::take(&mut self.discard_after_stop);
+                    self.sessions.stopped(&r, discard);
                     if self.autorecord.is_some() {
                         match &r {
                             Ok(f) => eprintln!("[autorecord] finished: {} frames, {:.2}s, encoder {}, package {}", f.frames, f.duration_ms / 1000.0, f.encoder, f.package.dir.display()),
@@ -335,7 +394,7 @@ impl App {
             while let Ok(ev) = GlobalHotKeyEvent::receiver().try_recv() {
                 if ev.id == id && ev.state == HotKeyState::Pressed {
                     match self.rec.phase {
-                        Phase::Idle => self.begin_recording(ctx),
+                        Phase::Idle => { let _ = self.begin_recording(ctx, false); }
                         Phase::Recording => self.finish_recording(ctx, false),
                         Phase::Countdown => self.finish_recording(ctx, false),
                         _ => {}
@@ -343,18 +402,75 @@ impl App {
                 }
             }
         }
+        while let Some(cmd) = self.control.as_ref().and_then(|c| c.commands.try_recv().ok()) {
+            self.handle_control(ctx, cmd);
+        }
         // countdown done
         if self.rec.phase == Phase::Countdown {
             if self.rec.countdown_at.map(|t| t.elapsed() >= Duration::from_secs(3)).unwrap_or(false) {
                 self.start_capture(ctx);
             }
         }
+        if self.rec.phase == Phase::Idle && self.rec.started_by_mcp {
+            self.rec.started_by_mcp = false;
+            self.stop_on_start = false;
+            ctx.send_viewport_cmd(ViewportCommand::Title("ScreenCraft".into()));
+        }
+    }
+
+    fn open_control(&mut self, ctx: &egui::Context) {
+        let ctx = ctx.clone();
+        match Listener::spawn(move || ctx.request_repaint_of(ViewportId::ROOT)) {
+            Ok(listener) => {
+                self.control = Some(listener);
+                self.control_error = None;
+            }
+            Err(e) => self.control_error = Some(format!("Cannot start MCP recording control: {e}")),
+        }
+    }
+
+    fn revoke_control(&mut self, ctx: &egui::Context) {
+        self.control = None;
+        if self.rec.mcp_indicator() {
+            self.finish_recording(ctx, false);
+        }
+    }
+
+    fn handle_control(&mut self, ctx: &egui::Context, (request, send): Command) {
+        if send.is_closed() {
+            return;
+        }
+        if !Prefs::mcp_allowed() {
+            let _ = send.send(Reply::Error("MCP recording control is disabled in Settings".into()));
+            self.revoke_control(ctx);
+            return;
+        }
+        let reply = match request {
+            Request::Status => Reply::Ok(self.sessions.status(self.rec.phase, self.rec.elapsed_ms())),
+            Request::Start => match self.rec.phase {
+                Phase::Idle => match self.begin_recording(ctx, true) {
+                    Ok(()) => return self.sessions.wait_for_start(send),
+                    Err(e) => Reply::Error(e.into()),
+                },
+                Phase::Starting if self.stop_on_start => Reply::Error("ScreenCraft is stopping the pending recording".into()),
+                Phase::Countdown | Phase::Starting => return self.sessions.wait_for_start(send),
+                Phase::Recording | Phase::Confirm => Reply::Ok(self.sessions.status(self.rec.phase, self.rec.elapsed_ms())),
+                Phase::Finishing => Reply::Error("ScreenCraft is finishing the current recording".into()),
+            },
+            Request::Stop { recording_id } => {
+                if self.sessions.request_stop(&recording_id, send) {
+                    self.finish_recording(ctx, false);
+                }
+                return;
+            }
+        };
+        let _ = send.send(reply);
     }
 
     fn handle_action(&mut self, ctx: &egui::Context, a: Action) {
         match a {
             Action::None => {}
-            Action::Record => self.begin_recording(ctx),
+            Action::Record => { let _ = self.begin_recording(ctx, false); }
             Action::Stop => self.finish_recording(ctx, false),
             Action::Cancel => self.finish_recording(ctx, false),
             Action::AskDiscard => self.rec.phase = Phase::Confirm,
@@ -370,6 +486,7 @@ impl App {
             Action::PickArea => self.pick_area(ctx),
             Action::HoverWindow(w) => self.hover_window = w,
             Action::ShowPermissions => self.show_permissions = true,
+            Action::Settings => self.show_settings = true,
         }
     }
 
@@ -393,6 +510,25 @@ impl App {
         }
         let want = self.rec.window_size(screen_w, camera);
         let key = (want, self.rec.phase, self.rec.menu.is_some());
+        if self.rec.mcp_indicator() {
+            // Return from the editor's parked position and keep the whole indicator on one display.
+            let monitor = self.rec.displays().iter().find(|d| d.is_main).or_else(|| self.rec.displays().first());
+            let bounds = monitor.map(|d| egui::Rect::from_min_size(
+                Pos2::new(d.x as f32, d.y as f32), Vec2::new(d.width as f32, d.height as f32),
+            ));
+            let outer = ctx.input(|i| i.viewport().outer_rect);
+            if let Some(bounds) = bounds {
+                let offscreen = outer.is_some_and(|r| !bounds.expand(2.0).contains_rect(r));
+                if self.applied != Some(key) || offscreen {
+                    let x = (bounds.center().x - want.x / 2.0).max(bounds.min.x);
+                    let y = (bounds.max.y - want.y - 90.0).max(bounds.min.y);
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(want));
+                    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(Pos2::new(x, y)));
+                    self.applied = Some(key);
+                }
+                return;
+            }
+        }
         if self.applied == Some(key) {
             return;
         }
@@ -443,6 +579,25 @@ impl eframe::App for App {
         }
         #[cfg(not(windows))]
         let _ = frame;
+        if self.control.is_some() && self.last_consent_check.elapsed() >= Duration::from_secs(1) {
+            self.last_consent_check = Instant::now();
+            if !Prefs::mcp_allowed() {
+                self.revoke_control(ctx);
+            }
+        }
+        if self.rec.mcp_indicator() {
+            let (close, minimized, occluded) = ctx.input(|i| {
+                let viewport = i.viewport();
+                (viewport.close_requested(), viewport.minimized == Some(true), viewport.occluded == Some(true))
+            });
+            // A new countdown may be restoring the recorder from its parked editor position.
+            let covered = occluded && (self.rec.phase != Phase::Countdown || self.rec.mcp_banner_drawn);
+            if close || minimized || covered {
+                if close { ctx.send_viewport_cmd(ViewportCommand::CancelClose); }
+                if minimized { ctx.send_viewport_cmd(ViewportCommand::Minimized(false)); }
+                self.finish_recording(ctx, false);
+            }
+        }
         self.pump_events(ctx);
     }
 
@@ -532,6 +687,9 @@ impl App {
                     }
                     if let Some(req) = ed.compress_request.take() {
                         compress_requests.push(req);
+                    }
+                    if std::mem::take(&mut ed.recording_settings_request) {
+                        self.show_settings = true;
                     }
                 });
             }
@@ -637,6 +795,20 @@ impl App {
         }
         if self.show_permissions {
             self.show_permissions = crate::permissions::show(&ctx, &mut self.rec);
+        }
+        if self.show_settings {
+            let (open, change) = crate::permissions::recording_settings(&ctx, Prefs::mcp_allowed(), self.control_error.as_deref());
+            self.show_settings = open;
+            if let Some(enabled) = change {
+                if !enabled {
+                    self.revoke_control(&ctx);
+                }
+                match Prefs::set_mcp_allowed(enabled) {
+                    Ok(()) if enabled => self.open_control(&ctx),
+                    Ok(()) => self.control_error = None,
+                    Err(e) => self.control_error = Some(format!("Cannot save MCP permission: {e}")),
+                }
+            }
         }
         if self.quit {
             ctx.send_viewport_cmd(ViewportCommand::Close);

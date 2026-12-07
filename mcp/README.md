@@ -1,0 +1,62 @@
+# Control ScreenCraft from an MCP client
+
+Open ScreenCraft, choose the capture mode (Display, Window, Area or Camera) and inputs, then open the gear on
+the recorder bar and enable **Allow MCP recording control**. You can also open **Settings**
+from the editor. The permission is off on a new installation. Enabling it lets processes
+running as your user control the recorder in the same desktop session on Windows, or via
+your private local socket on macOS and Linux.
+
+Configure your MCP client to launch the installed `screencraft-cli` executable with
+the single argument `mcp`, using stdio. The two processes communicate locally. The
+recording belongs to the desktop app and continues between calls and if the client exits.
+
+## Windows
+
+The per-user installer ships the CLI beside ScreenCraft. To register that installation
+with Codex from PowerShell:
+
+```powershell
+codex mcp add screencraft -- (Join-Path $env:LOCALAPPDATA 'Programs\ScreenCraft\screencraft-cli.exe') mcp
+```
+
+For a source checkout, install the native build prerequisites in the [main README](../README.md#install)
+and run from the repository root:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1 -AppOnly
+codex mcp add screencraft -- (Resolve-Path .\target\release\screencraft-cli.exe).Path mcp
+Start-Process .\target\release\screencraft.exe
+```
+
+## macOS and Linux
+
+The macOS bundle ships the CLI at `ScreenCraft.app/Contents/MacOS/screencraft-cli`.
+Grant Screen Recording permission to ScreenCraft. On Linux, complete the desktop
+portal's source selection if prompted. For a source checkout on either platform:
+
+```sh
+cargo build --locked --release -p screencraft --bin screencraft -p screencraft-cli --bin screencraft-cli
+codex mcp add screencraft -- "$PWD/target/release/screencraft-cli" mcp
+./target/release/screencraft
+```
+
+## Recording
+
+| Tool | Result |
+| --- | --- |
+| `start_recording()` | Waits for the countdown and first captured frame, then returns `recording_id`. Repeated starts share the active session. |
+| `get_recording_status()` | Returns `state`, `recording_id` and `duration_ms`. States are `idle`, `countdown`, `starting`, `recording` and `finishing`. |
+| `stop_recording(recording_id)` | Waits for the project to be saved and returns its absolute `project_path` and the playable `screen_path` (`screen.mp4`). |
+
+An agent-initiated recording displays an MCP banner on the always-on-top recorder bar
+from countdown through saving. The bar stays in place during an MCP recording. Camera
+mode shows **MCP · Camera recording**. Use **Stop** to save. If the desktop reports that the
+recorder was minimized or fully covered during capture, ScreenCraft stops and saves.
+Desktop environments differ in the window visibility events they provide. Turning off access in Settings
+cancels a countdown or stops and saves the active MCP recording. A recording started
+by the user keeps its original controls when a client queries or joins it.
+
+The recording has no preset duration. After a manual Stop the same ID retrieves the
+saved paths for the lifetime of the app instance, including while a newer session is
+running. Discarded and unknown IDs return an error. When access is off or the app is
+closed, the CLI reports how to enable it.

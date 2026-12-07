@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 pub const BAR_W: f32 = 1260.0;
 pub const BAR_H: f32 = 76.0;
+const MCP_BANNER_H: f32 = 32.0;
 
 /// Resolution choices: cap on the long side in px (0 = the display's native resolution).
 pub const RESOLUTIONS: [(u32, &str, &str); 5] = [
@@ -56,7 +57,7 @@ enum Cmd {
 }
 
 pub enum Evt {
-    Started { stats: Arc<LiveStats>, width: u32, height: u32, encoder: String },
+    Started { stats: Arc<LiveStats>, width: u32, height: u32, encoder: String, started_at: Instant },
     StartFailed(String),
     Stopped(Result<Finished, String>),
 }
@@ -80,7 +81,8 @@ impl Controller {
                         Cmd::Start(opts) => match Recording::start(opts) {
                             Ok(rec) => {
                                 let info = rec.info().clone();
-                                let _ = evt_tx.send(Evt::Started { stats: rec.stats.clone(), width: info.width, height: info.height, encoder: rec.encoder().to_string() });
+                                let started_at = Instant::now() - Duration::from_secs_f64(rec.elapsed_ms() / 1000.0);
+                                let _ = evt_tx.send(Evt::Started { stats: rec.stats.clone(), width: info.width, height: info.height, encoder: rec.encoder().to_string(), started_at });
                                 current = Some(rec);
                             }
                             Err(e) => {
@@ -181,6 +183,7 @@ pub enum Action {
     PickArea,
     HoverWindow(Option<WindowInfo>),
     ShowPermissions,
+    Settings,
 }
 
 pub struct Recorder {
@@ -197,6 +200,8 @@ pub struct Recorder {
     pub permissions: Permissions,
     perms_at: Option<Instant>,
     pub phase: Phase,
+    pub started_by_mcp: bool,
+    pub mcp_banner_drawn: bool,
     pub countdown_at: Option<Instant>,
     pub stats: Option<Arc<LiveStats>>,
     pub started_at: Option<Instant>,
@@ -238,6 +243,8 @@ impl Recorder {
             permissions: Permissions::default(),
             perms_at: None,
             phase: Phase::Idle,
+            started_by_mcp: false,
+            mcp_banner_drawn: false,
             countdown_at: None,
             stats: None,
             started_at: None,
@@ -387,12 +394,21 @@ impl Recorder {
     /// The window size the current phase wants (the bar stays anchored at its bottom centre).
     pub fn window_size(&self, screen_w: f32, camera: bool) -> Vec2 {
         let menu_h = self.menu.as_ref().map(|m| menu_height(m) + 8.0 + 10.0).unwrap_or(0.0);
-        match self.phase {
+        let mut size = match self.phase {
+            Phase::Starting if self.started_by_mcp => Vec2::new(280.0, 60.0),
             Phase::Idle | Phase::Starting => Vec2::new(BAR_W.min(screen_w - 24.0), BAR_H + menu_h),
             Phase::Countdown => Vec2::new(240.0, 60.0),
             Phase::Recording | Phase::Finishing => Vec2::new(if camera { 380.0 } else { 340.0 }, 60.0),
             Phase::Confirm => Vec2::new(420.0, 60.0),
+        };
+        if self.mcp_indicator() {
+            size.y += MCP_BANNER_H;
         }
+        size
+    }
+
+    pub fn mcp_indicator(&self) -> bool {
+        self.started_by_mcp && self.phase != Phase::Idle
     }
 
     /// A menu for screenshots, without clicking.
@@ -579,7 +595,8 @@ impl Recorder {
     pub fn show(&mut self, ui: &mut egui::Ui, prefs: &mut Prefs) -> Action {
         let mut action = Action::None;
         let full = ui.max_rect();
-        let bar_h = if matches!(self.phase, Phase::Idle | Phase::Starting) { BAR_H } else { 60.0 };
+        let indicator = self.mcp_indicator();
+        let bar_h = if self.phase == Phase::Idle || (self.phase == Phase::Starting && !indicator) { BAR_H } else { 60.0 };
         let bar = Rect::from_min_max(Pos2::new(full.min.x, full.max.y - bar_h), full.max);
         // bar background: rgba(11,16,26,.96), 1px line-2, radius 14, soft shadow
         let painter = ui.painter();
@@ -587,16 +604,24 @@ impl Recorder {
         painter.rect_filled(bar, CornerRadius::same(14), Color32::from_rgba_unmultiplied(11, 16, 26, 245));
         painter.rect_stroke(bar, CornerRadius::same(14), Stroke::new(1.0, LINE_2), StrokeKind::Inside);
 
-        // drag the bar anywhere you like by its background (the buttons drawn after this sit on top)
-        let grab = ui.interact(bar, ui.id().with("bar-drag"), Sense::drag());
-        if grab.drag_started() {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-        }
-        if grab.hovered() && self.menu.is_none() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        // An agent-initiated recording keeps its indicator and Stop button on screen.
+        if !indicator {
+            let grab = ui.interact(bar, ui.id().with("bar-drag"), Sense::drag());
+            if grab.drag_started() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+            if grab.hovered() && self.menu.is_none() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
         }
 
         match self.phase {
+            Phase::Starting if indicator => {
+                ui.painter().text(Pos2::new(bar.min.x + 14.0, bar.center().y), Align2::LEFT_CENTER, "Starting capture…", kit::font(14.0), TEXT);
+                if stop_button(ui, bar, "Stop", 0.0).clicked() {
+                    action = Action::Stop;
+                }
+            }
             Phase::Idle | Phase::Starting => {
                 let a = self.draw_idle(ui, bar, prefs);
                 if !matches!(a, Action::None) {
@@ -615,7 +640,7 @@ impl Recorder {
             }
         }
         // error toast over the bar
-        if let Some((msg, _)) = self.error.clone() {
+        if let Some((msg, _)) = self.error.clone().filter(|_| !indicator) {
             let r = bar.shrink(0.0);
             let resp = ui.interact(r, ui.id().with("err"), Sense::click());
             ui.painter().rect_filled(r, CornerRadius::same(14), Color32::from_rgba_unmultiplied(58, 17, 23, 247));
@@ -623,6 +648,22 @@ impl Recorder {
             ui.painter().with_clip_rect(r.shrink(10.0)).text(Pos2::new(r.min.x + 16.0, r.center().y), Align2::LEFT_CENTER, format!("{msg}  (click to dismiss)"), kit::font(13.0), TEXT);
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 self.error = None;
+            }
+        }
+        if indicator {
+            let header = Rect::from_min_max(Pos2::new(bar.min.x, bar.min.y - MCP_BANNER_H), bar.right_top());
+            ui.painter().rect_filled(header, 6.0, Color32::from_rgb(146, 34, 52));
+            let label = match self.phase {
+                Phase::Countdown | Phase::Starting => "MCP · Preparing recording",
+                Phase::Finishing => "MCP · Saving recording",
+                _ if self.mode == Mode::Camera => "MCP · Camera recording",
+                _ => "MCP · Screen recording",
+            };
+            self.mcp_banner_drawn = ui.clip_rect().contains_rect(header) && ui.input(|i| i.viewport().visible() != Some(false));
+            let label_rect = Rect::from_min_max(header.min + Vec2::new(12.0, 0.0), header.max - Vec2::new(36.0, 0.0));
+            ui.put(label_rect, egui::Label::new(egui::RichText::new(label).size(14.0).strong().color(Color32::WHITE)).halign(egui::Align::Min));
+            if settings_button(ui, header.right_center() - Vec2::new(18.0, 0.0)) {
+                action = Action::Settings;
             }
         }
         action
@@ -634,7 +675,7 @@ impl Recorder {
         let mut x = bar.min.x + 12.0;
         let loading = self.live.any_loading(prefs);
         // close
-        let close = Rect::from_center_size(Pos2::new(x + 15.0, cy), Vec2::splat(30.0));
+        let close = Rect::from_center_size(Pos2::new(x + 15.0, cy - 17.0), Vec2::splat(30.0));
         {
             let resp = ui.interact(close, ui.id().with("close"), Sense::click());
             let hov = resp.hovered();
@@ -648,6 +689,9 @@ impl Recorder {
             if resp.on_hover_text("Quit ScreenCraft").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 action = Action::Quit;
             }
+        }
+        if settings_button(ui, Pos2::new(x + 15.0, cy + 17.0)) {
+            action = Action::Settings;
         }
         x += 30.0 + 10.0;
         let sep = |ui: &egui::Ui, x: &mut f32| {
@@ -1043,6 +1087,54 @@ impl Recorder {
 
 fn cy_of(r: Rect) -> f32 {
     r.center().y
+}
+
+fn settings_button(ui: &mut egui::Ui, center: Pos2) -> bool {
+    let rect = Rect::from_center_size(center, Vec2::splat(30.0));
+    let response = ui.interact(rect, ui.id().with("recorder-settings"), Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 5.0, Color32::from_white_alpha(26));
+    }
+    icons::paint(ui, "gear", Rect::from_center_size(center, Vec2::splat(18.0)), TEXT);
+    response.on_hover_text("Recording settings").on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+#[cfg(test)]
+mod mcp_indicator_tests {
+    use super::*;
+
+    #[test]
+    fn agent_banner_survives_every_active_phase_and_error_toasts() {
+        let ctx = egui::Context::default();
+        let mut prefs = Prefs::default();
+        let mut recorder = Recorder::new(&ctx, &prefs);
+        recorder.show_error("unrelated device warning");
+        for (phase, mode, text) in [
+            (Phase::Countdown, Mode::Display, "MCP · Preparing recording"),
+            (Phase::Starting, Mode::Display, "MCP · Preparing recording"),
+            (Phase::Recording, Mode::Display, "MCP · Screen recording"),
+            (Phase::Recording, Mode::Camera, "MCP · Camera recording"),
+            (Phase::Confirm, Mode::Camera, "MCP · Camera recording"),
+            (Phase::Confirm, Mode::Display, "MCP · Screen recording"),
+            (Phase::Finishing, Mode::Camera, "MCP · Saving recording"),
+        ] {
+            recorder.phase = phase;
+            recorder.mode = mode;
+            recorder.started_by_mcp = true;
+            recorder.mcp_banner_drawn = false;
+            let size = recorder.window_size(1440.0, false);
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| { recorder.show(ui, &mut prefs); });
+            out.textures_delta.clear(); // Only the rendered labels are inspected here.
+            assert!(recorder.mcp_banner_drawn);
+            assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == text)));
+            recorder.started_by_mcp = false;
+            assert!(!recorder.mcp_indicator());
+        }
+        recorder.started_by_mcp = true;
+        recorder.phase = Phase::Idle;
+        assert!(!recorder.mcp_indicator());
+    }
 }
 
 fn stop_button(ui: &mut egui::Ui, bar: Rect, text: &str, _x: f32) -> egui::Response {
