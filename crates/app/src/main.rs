@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 /// The app icon (the same artwork as the bundle's), so the Dock never shows a default one.
 fn icon() -> eframe::egui::IconData {
     let dec = png::Decoder::new(std::io::Cursor::new(include_bytes!("../icon.png").as_slice()));
