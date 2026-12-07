@@ -275,8 +275,10 @@ impl App {
         self.rec.started_by_mcp = from_mcp;
         self.rec.mcp_banner_drawn = false;
         self.stop_on_start = false;
+        self.discard_after_stop = false;
         if from_mcp {
-            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            // place_bar brings the existing recorder back from its parked position.
+            // Showing it again would make it the key window on macOS.
             ctx.send_viewport_cmd(ViewportCommand::Title("ScreenCraft — MCP recording".into()));
             self.applied = None;
         }
@@ -314,8 +316,14 @@ impl App {
                 self.sessions.start_failed("Recording countdown cancelled in ScreenCraft");
             }
             Phase::Starting if self.rec.started_by_mcp => {
-                self.sessions.start_failed("Recording stopped in ScreenCraft during startup");
+                let message = if discard {
+                    "Recording cancelled in ScreenCraft during startup"
+                } else {
+                    "Recording stopped in ScreenCraft during startup"
+                };
+                self.sessions.start_failed(message);
                 self.stop_on_start = true;
+                self.discard_after_stop |= discard;
             }
             Phase::Recording | Phase::Confirm => {
                 self.discard_after_stop = discard;
@@ -355,7 +363,7 @@ impl App {
                     self.rec.phase = Phase::Recording;
                     self.sessions.started(self.rec.elapsed_ms());
                     if std::mem::take(&mut self.stop_on_start) {
-                        self.finish_recording(ctx, false);
+                        self.finish_recording(ctx, self.discard_after_stop);
                     }
                 }
                 Evt::StartFailed(e) => {
@@ -472,7 +480,7 @@ impl App {
             Action::None => {}
             Action::Record => { let _ = self.begin_recording(ctx, false); }
             Action::Stop => self.finish_recording(ctx, false),
-            Action::Cancel => self.finish_recording(ctx, false),
+            Action::Cancel => self.finish_recording(ctx, true),
             Action::AskDiscard => self.rec.phase = Phase::Confirm,
             Action::KeepRecording => self.rec.phase = Phase::Recording,
             Action::Discard => self.finish_recording(ctx, true),
@@ -639,8 +647,9 @@ impl App {
         if self.rec.phase == Phase::Idle && ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.rec.menu.is_some() {
             self.rec.close_menu();
         }
-        if matches!(self.rec.phase, Phase::Countdown) && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.finish_recording(&ctx, false);
+        let can_cancel = self.rec.phase == Phase::Countdown || (self.rec.phase == Phase::Starting && self.rec.started_by_mcp);
+        if can_cancel && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.handle_action(&ctx, Action::Cancel);
         }
 
         if self.headless {

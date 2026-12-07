@@ -48,13 +48,22 @@ codex mcp add screencraft -- "$PWD/target/release/screencraft-cli" mcp
 | `get_recording_status()` | Returns `state`, `recording_id` and `duration_ms`. States are `idle`, `countdown`, `starting`, `recording` and `finishing`. |
 | `stop_recording(recording_id)` | Waits for the project to be saved and returns its absolute `project_path` and the playable `screen_path` (`screen.mp4`). |
 
-An agent-initiated recording displays an MCP banner on the always-on-top recorder bar
-from countdown through saving. The bar stays in place during an MCP recording. Camera
-mode shows **MCP · Camera recording**. Use **Stop** to save. If the desktop reports that the
-recorder was minimized or fully covered during capture, ScreenCraft stops and saves.
-Desktop environments differ in the window visibility events they provide. Turning off access in Settings
-cancels a countdown or stops and saves the active MCP recording. A recording started
-by the user keeps its original controls when a client queries or joins it.
+When an agent starts a recording, the ScreenCraft recorder bar expands for the
+three-second countdown without requesting keyboard focus. It says that an agent
+is using MCP and whether it will record the screen or the camera. Select **Cancel**
+to cancel the pending start. After the first captured frame, the bar switches to a
+single row with the MCP label, elapsed time and **Stop**. Select **Stop** to save.
+
+The recorder requests an always-on-top window and keeps the bar in place until
+saving finishes. ScreenCraft stops and saves if the controls no longer fit or the
+desktop reports that the bar was minimized or fully covered. Window visibility reporting
+depends on the desktop environment. Windows and macOS request exclusion of the
+recorder window from screen capture. On Linux the bar can appear in a recording
+of the entire display.
+
+Turning off access in Settings cancels a countdown or stops and saves an active
+MCP recording. A recording started by the user keeps its original controls when
+a client queries or joins it.
 
 The recording has no preset duration. After a manual Stop the same ID retrieves the
 saved paths for the lifetime of the app instance, including while a newer session is
