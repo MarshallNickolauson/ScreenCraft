@@ -1224,7 +1224,9 @@ impl EditorState {
                     self.dialogs.raw = !self.dialogs.raw;
                     self.dialogs.raw_anchor = Some(r.rect);
                 }
-                if kit::pill(ui, Some("gear"), "Settings", false, false, false, None).on_hover_text("Recording settings").clicked() {
+                let settings = kit::pill(ui, Some("gear"), "Settings", false, false, false, None);
+                settings.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), "Recording settings"));
+                if settings.on_hover_text("Recording settings").clicked() {
                     self.recording_settings_request = true;
                 }
                 let upd = self.dialogs.update_available();

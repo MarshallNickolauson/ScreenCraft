@@ -1,8 +1,8 @@
 # Control ScreenCraft from an MCP client
 
-Open ScreenCraft, choose the capture mode (Display, Window, Area or Camera) and inputs, then open the gear on
-the recorder bar and enable **Allow MCP recording control**. You can also open **Settings**
-from the editor. The permission is off on a new installation. Enabling it lets processes
+Open ScreenCraft, choose the capture mode (Display, Window, Area or Camera) and inputs, then select
+**Allow agent recording** next to **Record**. The same checkbox is available in the editor's
+**Settings**. The permission is off on a new installation and your choice is saved across restarts. Enabling it lets processes
 running as your user control the recorder in the same desktop session on Windows, or via
 your private local socket on macOS and Linux.
 
@@ -52,7 +52,7 @@ When an agent starts a recording, the ScreenCraft recorder bar expands for the
 three-second countdown without requesting keyboard focus. It says that an agent
 is using MCP and whether it will record the screen or the camera. Select **Cancel**
 to cancel the pending start. After the first captured frame, the bar switches to a
-single row with the MCP label, elapsed time and **Stop**. Select **Stop** to save.
+panel with the MCP label, elapsed time and **Stop**. Select **Stop** to save.
 
 The recorder requests an always-on-top window and keeps the bar in place until
 saving finishes. ScreenCraft stops and saves if the controls no longer fit or the
@@ -61,7 +61,7 @@ depends on the desktop environment. Windows and macOS request exclusion of the
 recorder window from screen capture. On Linux the bar can appear in a recording
 of the entire display.
 
-Turning off access in Settings cancels a countdown or stops and saves an active
+Clearing **Allow agent recording** on the panel or in the editor settings cancels a countdown or stops and saves an active
 MCP recording. A recording started by the user keeps its original controls when
 a client queries or joins it.
 

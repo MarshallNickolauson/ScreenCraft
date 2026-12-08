@@ -174,8 +174,8 @@ installer, `screencraft_0_4_0.dmg` (named after the version, like the Windows in
 
 ## Using it
 
-To let local MCP clients record with ScreenCraft, enable **Allow MCP recording control**
-in **Recording settings** (gear on the recorder bar). The native `screencraft-cli mcp`
+To let local MCP clients record with ScreenCraft, select **Allow agent recording** next
+to **Record** on the recorder bar, or open **Settings** in the editor. The native `screencraft-cli mcp`
 uses the normal recorder and shows an MCP indicator with the recording controls.
 See the [Windows, macOS and Linux setup instructions](mcp/README.md).
 

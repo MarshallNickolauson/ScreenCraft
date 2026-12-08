@@ -13,7 +13,7 @@ mod windows;
 const MAX_FRAME: u64 = 1024 * 1024;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(2);
 const CLOSED_APP: &str =
-    "Cannot connect to ScreenCraft. Open the desktop app and enable Allow MCP recording control.";
+    "Cannot connect to ScreenCraft. Open the desktop app and select \"Allow agent recording\" on the recorder bar.";
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]

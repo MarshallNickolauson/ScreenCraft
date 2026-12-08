@@ -3,7 +3,7 @@
 
 use crate::editor::EditorState;
 use crate::prefs::Prefs;
-use crate::recorder::{Action, Evt, Mode, Phase, Recorder, BAR_H, BAR_W};
+use crate::recorder::{Action, Evt, Mode, Phase, Recorder};
 use crate::recording_sessions::Sessions;
 use screencraft_control::{Command, Listener, Reply, Request};
 use eframe::egui::{self, Pos2, Vec2, ViewportBuilder, ViewportCommand, ViewportId};
@@ -68,7 +68,7 @@ impl App {
         crate::theme::install(&cc.egui_ctx);
         let render_state = cc.wgpu_render_state.clone().expect("the wgpu renderer is required");
         let mut app = Self::build(&cc.egui_ctx, render_state, true);
-        if Prefs::mcp_allowed() {
+        if app.rec.agent_recording_allowed {
             app.open_control(&cc.egui_ctx);
         }
         crate::updates::startup_check(cc.egui_ctx.clone());
@@ -163,6 +163,7 @@ impl App {
             Err(_) => (None, None),
         };
         let mut rec = Recorder::new(ctx, &prefs);
+        rec.agent_recording_allowed = Prefs::mcp_allowed();
         rec.permissions = screencraft_capture::permissions();
         let mut app = Self {
             rec,
@@ -433,7 +434,31 @@ impl App {
                 self.control = Some(listener);
                 self.control_error = None;
             }
-            Err(e) => self.control_error = Some(format!("Cannot start MCP recording control: {e}")),
+            Err(e) => self.report_control_error(format!("Cannot start MCP recording control: {e}")),
+        }
+    }
+
+    fn report_control_error(&mut self, message: String) {
+        self.rec.show_error(message.clone());
+        self.control_error = Some(message);
+    }
+
+    fn set_agent_recording_allowed(&mut self, ctx: &egui::Context, allowed: bool) {
+        if !allowed {
+            self.revoke_control(ctx);
+        }
+        match Prefs::set_mcp_allowed(allowed) {
+            Ok(()) => {
+                self.rec.agent_recording_allowed = allowed;
+                self.control_error = None;
+                if allowed && self.control.is_none() {
+                    self.open_control(ctx);
+                }
+            }
+            Err(e) => {
+                self.rec.agent_recording_allowed = Prefs::mcp_allowed();
+                self.report_control_error(format!("Cannot save MCP permission: {e}"));
+            }
         }
     }
 
@@ -449,7 +474,8 @@ impl App {
             return;
         }
         if !Prefs::mcp_allowed() {
-            let _ = send.send(Reply::Error("MCP recording control is disabled in Settings".into()));
+            let _ = send.send(Reply::Error("Allow agent recording is turned off in ScreenCraft".into()));
+            self.rec.agent_recording_allowed = false;
             self.revoke_control(ctx);
             return;
         }
@@ -494,7 +520,7 @@ impl App {
             Action::PickArea => self.pick_area(ctx),
             Action::HoverWindow(w) => self.hover_window = w,
             Action::ShowPermissions => self.show_permissions = true,
-            Action::Settings => self.show_settings = true,
+            Action::SetAgentRecordingAllowed(allowed) => self.set_agent_recording_allowed(ctx, allowed),
         }
     }
 
@@ -587,9 +613,10 @@ impl eframe::App for App {
         }
         #[cfg(not(windows))]
         let _ = frame;
-        if self.control.is_some() && self.last_consent_check.elapsed() >= Duration::from_secs(1) {
+        if self.last_consent_check.elapsed() >= Duration::from_secs(1) {
             self.last_consent_check = Instant::now();
-            if !Prefs::mcp_allowed() {
+            self.rec.agent_recording_allowed = Prefs::mcp_allowed();
+            if self.control.is_some() && !self.rec.agent_recording_allowed {
                 self.revoke_control(ctx);
             }
         }
@@ -660,7 +687,8 @@ impl App {
             }
             let rect = ui.max_rect();
             ui.painter().rect_filled(rect, 0.0, crate::theme::BG);
-            let bar_area = egui::Rect::from_min_size(Pos2::new(rect.center().x - BAR_W.min(rect.width() - 24.0) / 2.0, rect.max.y - 90.0 - BAR_H - if self.rec.menu.is_some() { 360.0 } else { 0.0 }), Vec2::new(BAR_W.min(rect.width() - 24.0), BAR_H + if self.rec.menu.is_some() { 360.0 } else { 0.0 }));
+            let size = self.rec.window_size(rect.width(), self.prefs.camera);
+            let bar_area = egui::Rect::from_min_size(Pos2::new(rect.center().x - size.x / 2.0, rect.max.y - 90.0 - size.y), size);
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar_area));
             let a = self.rec.show(&mut child, &mut self.prefs);
             self.handle_action(&ctx, a);
@@ -806,17 +834,10 @@ impl App {
             self.show_permissions = crate::permissions::show(&ctx, &mut self.rec);
         }
         if self.show_settings {
-            let (open, change) = crate::permissions::recording_settings(&ctx, Prefs::mcp_allowed(), self.control_error.as_deref());
+            let (open, change) = crate::permissions::recording_settings(&ctx, self.rec.agent_recording_allowed, self.control_error.as_deref());
             self.show_settings = open;
-            if let Some(enabled) = change {
-                if !enabled {
-                    self.revoke_control(&ctx);
-                }
-                match Prefs::set_mcp_allowed(enabled) {
-                    Ok(()) if enabled => self.open_control(&ctx),
-                    Ok(()) => self.control_error = None,
-                    Err(e) => self.control_error = Some(format!("Cannot save MCP permission: {e}")),
-                }
+            if let Some(allowed) = change {
+                self.set_agent_recording_allowed(&ctx, allowed);
             }
         }
         if self.quit {

@@ -6,6 +6,9 @@ use crate::recorder::Recorder;
 use crate::theme::*;
 use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, ViewportBuilder, ViewportId};
 
+pub const AGENT_RECORDING_LABEL: &str = "Allow agent recording";
+pub const AGENT_RECORDING_HINT: &str = "Local agents can start and stop recording via MCP with the selected screen, camera and audio inputs. Turning this off stops and saves an active agent recording.";
+
 fn open_pane(url: &str) {
     let _ = crate::editor::open_url(url);
 }
@@ -18,10 +21,10 @@ pub fn recording_settings(ctx: &egui::Context, mut enabled: bool, error: Option<
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(18)).show(ui, |ui| {
             ui.heading("Agent access");
             ui.add_space(8.0);
-            if ui.checkbox(&mut enabled, "Allow MCP recording control").changed() {
+            if ui.checkbox(&mut enabled, AGENT_RECORDING_LABEL).changed() {
                 change = Some(enabled);
             }
-            ui.label("Local agents can start and stop recording with the selected screen, camera and audio inputs. Turning this off stops and saves an active MCP recording.");
+            ui.label(AGENT_RECORDING_HINT);
             if let Some(message) = error {
                 ui.colored_label(DANGER, message);
             }
