@@ -11,6 +11,26 @@ use screencraft_core::project::Rect as PRect;
 use screencraft_engine::Package;
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+fn set_transparent_window_background(handle: std::num::NonZeroIsize) {
+    use windows_sys::Win32::Graphics::Gdi::{GetStockObject, InvalidateRect, BLACK_BRUSH};
+    use windows_sys::Win32::UI::WindowsAndMessaging::GCLP_HBRBACKGROUND;
+
+    // DWM composites the GPU surface over a GDI bitmap. Black leaves the desktop
+    // visible through transparent pixels when Windows erases the client area.
+    // The recorder and its overlays share this window class and the stock brush
+    // is owned by Windows for the lifetime of the class.
+    unsafe {
+        let hwnd = handle.get() as _;
+        let brush = GetStockObject(BLACK_BRUSH);
+        #[cfg(target_pointer_width = "64")]
+        windows_sys::Win32::UI::WindowsAndMessaging::SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, brush as isize);
+        #[cfg(target_pointer_width = "32")]
+        windows_sys::Win32::UI::WindowsAndMessaging::SetClassLongW(hwnd, GCLP_HBRBACKGROUND, brush as i32);
+        InvalidateRect(hwnd, std::ptr::null(), 1);
+    }
+}
+
 struct EditorWin {
     id: ViewportId,
     ed: Box<EditorState>,
@@ -437,6 +457,7 @@ impl eframe::App for App {
             if let Ok(h) = frame.window_handle() {
                 if let RawWindowHandle::Win32(w) = h.as_raw() {
                     self.native_window = Some(w.hwnd.get());
+                    set_transparent_window_background(w.hwnd);
                     screencraft_capture::set_excluded_from_capture(w.hwnd.get(), true);
                 }
             }
@@ -503,9 +524,11 @@ impl App {
             return;
         }
 
-        self.place_bar(&ctx);
+        // A preview belongs to the menu row hovered in this frame.
+        self.hover_window = None;
         let a = egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| self.rec.show(ui, &mut self.prefs)).inner;
         self.handle_action(&ctx, a);
+        self.place_bar(&ctx);
 
         // editors, one window each
         let mut open_requests: Vec<std::path::PathBuf> = Vec::new();
@@ -595,6 +618,9 @@ impl App {
         }
 
         // area picker + frame outline
+        if self.rec.mode != Mode::Area {
+            self.area_picker = None;
+        }
         if let Some(mut p) = self.area_picker.take() {
             match p.show(&ctx) {
                 crate::area::Outcome::Pending => self.area_picker = Some(p),
@@ -628,7 +654,7 @@ impl App {
                     .or(ds.first())
                     .map(|d| (PRect { x: d.x, y: d.y, width: d.width, height: d.height }, "rec"))
             }
-            (Phase::Idle, _, _, Some(w)) => Some((PRect { x: w.x, y: w.y, width: w.width, height: w.height }, "hl")),
+            (Phase::Idle, Mode::Window, _, Some(w)) => Some((PRect { x: w.x, y: w.y, width: w.width, height: w.height }, "hl")),
             (Phase::Idle, Mode::Area, Some(a), _) if self.area_picker.is_none() => Some((a, "sel")),
             _ => None,
         };
