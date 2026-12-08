@@ -25,6 +25,16 @@ fn main() -> eframe::Result {
             .with_always_on_top()
             .with_icon(icon()),
         renderer: eframe::Renderer::Wgpu,
+        #[cfg(windows)]
+        wgpu_options: {
+            use eframe::egui_wgpu::{wgpu::Dx12SwapchainKind, WgpuConfiguration, WgpuSetup};
+            let mut config = WgpuConfiguration::default();
+            if let WgpuSetup::CreateNew(setup) = &mut config.wgpu_setup {
+                // A plain DX12 HWND swap chain only supports opaque surfaces.
+                setup.instance_descriptor.backend_options.dx12.presentation_system = Dx12SwapchainKind::DxgiFromVisual.with_env();
+            }
+            config
+        },
         ..Default::default()
     };
     eframe::run_native("ScreenCraft", options, Box::new(|cc| Ok(Box::new(screencraft::app::App::new(cc)))))
