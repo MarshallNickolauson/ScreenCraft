@@ -88,6 +88,16 @@ fn h264_mp4_roundtrip_decodes() {
     assert!(got >= 29, "decoded {got}");
 }
 
+#[cfg(windows)]
+#[test]
+fn media_foundation_muxes_frames_in_presentation_order() {
+    let bytes = run(VideoCodec::H264, Container::Mp4, 1, false, 30);
+    let mp4 = Mp4File::from_source(Box::new(bytes)).unwrap();
+    let track = mp4.video().unwrap();
+    assert_eq!(track.samples.len(), 30);
+    assert!(track.samples.windows(2).all(|pair| pair[0].pts_us < pair[1].pts_us));
+}
+
 #[test]
 fn av1_in_both_containers() {
     for c in [Container::Mp4, Container::WebM] {
