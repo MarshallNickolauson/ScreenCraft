@@ -192,10 +192,72 @@ pub struct MfH264Decoder {
     length_size: usize,
     provides: bool,
     out_size: u32,
-    width: u32,
-    height: u32,
+    visible: VisibleFrame,
+    coded_height: u32,
     stride: u32,
     t: i64,
+}
+
+#[derive(Default)]
+struct VisibleFrame {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+impl VisibleFrame {
+    unsafe fn from_type(t: &IMFMediaType, width: u32, height: u32) -> Self {
+        let mut area = MFVideoArea::default();
+        let bytes = std::slice::from_raw_parts_mut(
+            (&raw mut area).cast::<u8>(),
+            std::mem::size_of::<MFVideoArea>(),
+        );
+        let mut size = 0;
+        if t.GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, bytes, Some(&mut size)).is_ok()
+            && size as usize == bytes.len()
+        {
+            let (x, y) = (area.OffsetX.value as u32, area.OffsetY.value as u32);
+            let (w, h) = (area.Area.cx as u32, area.Area.cy as u32);
+            if area.OffsetX.fract == 0 && area.OffsetY.fract == 0
+                && x % 2 == 0 && y % 2 == 0
+                && w >= 2 && h >= 2
+                && w <= width.saturating_sub(x) && h <= height.saturating_sub(y)
+            {
+                return Self { x, y, width: w, height: h };
+            }
+        }
+        Self { x: 0, y: 0, width, height }
+    }
+
+    fn to_i420(&self, nv: &[u8], stride: u32, coded_height: u32) -> Result<I420> {
+        let width = self.width & !1;
+        let height = self.height & !1;
+        let (w, h, st) = (width as usize, height as usize, stride as usize);
+        let (x, y) = (self.x as usize, self.y as usize);
+        // The UV plane starts after the padded coded luma height, even for cropped pictures.
+        let last_uv_end = (coded_height as u64 + (self.y / 2) as u64 + (height / 2).saturating_sub(1) as u64)
+            .checked_mul(stride as u64)
+            .and_then(|offset| offset.checked_add(self.x as u64 + width as u64));
+        if w == 0 || h == 0 || !last_uv_end.is_some_and(|end| end <= nv.len() as u64) {
+            return Err(Error::Codec("decoded NV12 buffer is too small".into()));
+        }
+        let uv_row = coded_height as usize + y / 2;
+        let mut f = I420::new(width, height);
+        let (cw, ch) = (w / 2, h / 2);
+        for r in 0..h {
+            let start = (y + r) * st + x;
+            f.y[r * w..r * w + w].copy_from_slice(&nv[start..start + w]);
+        }
+        for r in 0..ch {
+            let start = (uv_row + r) * st + x;
+            for c in 0..cw {
+                f.u[r * cw + c] = nv[start + c * 2];
+                f.v[r * cw + c] = nv[start + c * 2 + 1];
+            }
+        }
+        Ok(f)
+    }
 }
 
 unsafe impl Send for MfH264Decoder {}
@@ -209,7 +271,10 @@ impl MfH264Decoder {
             in_t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(|e| err("decoder type", e))?;
             in_t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264).map_err(|e| err("decoder type", e))?;
             mft.SetInputType(0, &in_t, 0).map_err(|e| err("decoder input type", e))?;
-            let mut d = Self { mft, params: params.to_vec(), length_size, provides: false, out_size: 0, width: 0, height: 0, stride: 0, t: 0 };
+            let mut d = Self {
+                mft, params: params.to_vec(), length_size, provides: false, out_size: 0,
+                visible: VisibleFrame::default(), coded_height: 0, stride: 0, t: 0,
+            };
             d.pick_output()?;
             d.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).map_err(|e| err("start", e))?;
             d.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(|e| err("start", e))?;
@@ -225,12 +290,16 @@ impl MfH264Decoder {
             if t.GetGUID(&MF_MT_SUBTYPE).map(|g| g == MFVideoFormat_NV12).unwrap_or(false) {
                 self.mft.SetOutputType(0, &t, 0).map_err(|e| err("decoder output type", e))?;
                 let fs = t.GetUINT64(&MF_MT_FRAME_SIZE).unwrap_or(0);
-                self.width = (fs >> 32) as u32;
-                self.height = fs as u32;
-                self.stride = t.GetUINT32(&MF_MT_DEFAULT_STRIDE).unwrap_or(self.width);
+                let width = (fs >> 32) as u32;
+                self.coded_height = fs as u32;
+                self.visible = VisibleFrame::from_type(&t, width, self.coded_height);
+                self.stride = t.GetUINT32(&MF_MT_DEFAULT_STRIDE).unwrap_or(width).max(width);
                 let info = self.mft.GetOutputStreamInfo(0).map_err(|e| err("stream info", e))?;
                 self.provides = info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 != 0;
-                self.out_size = info.cbSize.max(self.width * self.height * 3 / 2);
+                let buffer_size = self.stride.checked_mul(self.coded_height)
+                    .and_then(|luma| luma.checked_add(luma / 2))
+                    .ok_or_else(|| Error::Codec("decoded NV12 frame is too large".into()))?;
+                self.out_size = info.cbSize.max(buffer_size);
                 return Ok(());
             }
             i += 1;
@@ -271,7 +340,7 @@ impl MfH264Decoder {
                     Ok(v) => {
                         let Some(s) = v.into_iter().last() else { return Ok(None) };
                         let nv = sample_bytes(&s).map_err(|e| err("read picture", e))?;
-                        return Ok(Some(self.to_i420(&nv)));
+                        return Ok(Some(self.visible.to_i420(&nv, self.stride, self.coded_height)?));
                     }
                     Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => self.pick_output()?,
                     Err(e) => return Err(err("decode output", e)),
@@ -279,21 +348,36 @@ impl MfH264Decoder {
             }
         }
     }
+}
 
-    fn to_i420(&self, nv: &[u8]) -> I420 {
-        let (w, h, st) = (self.width as usize, self.height as usize, (self.stride as usize).max(self.width as usize));
-        let mut f = I420::new(self.width & !1, self.height & !1);
-        let (cw, ch) = (w / 2, h / 2);
-        for r in 0..h.min(f.height as usize) {
-            f.y[r * w..r * w + w].copy_from_slice(&nv[r * st..r * st + w]);
-        }
-        let uv = &nv[st * h..];
-        for r in 0..ch {
-            for x in 0..cw {
-                f.u[r * cw + x] = uv[r * st + x * 2];
-                f.v[r * cw + x] = uv[r * st + x * 2 + 1];
-            }
-        }
-        f
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nv12_display_aperture_crops_padded_luma_and_chroma() {
+        init().unwrap();
+        let media_type = unsafe {
+            let media_type = MFCreateMediaType().unwrap();
+            // MFVideoArea: two MFOffsets (fraction, value), then a SIZE (width, height).
+            let aperture = [0, 0, 2, 0, 0, 0, 2, 0, 4, 0, 0, 0, 4, 0, 0, 0];
+            media_type.SetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &aperture).unwrap();
+            media_type
+        };
+        let visible = unsafe { VisibleFrame::from_type(&media_type, 8, 8) };
+        let mut nv12 = [255; 120];
+        nv12[22..26].copy_from_slice(&[1, 2, 3, 4]);
+        nv12[32..36].copy_from_slice(&[5, 6, 7, 8]);
+        nv12[42..46].copy_from_slice(&[9, 10, 11, 12]);
+        nv12[52..56].copy_from_slice(&[13, 14, 15, 16]);
+        nv12[92..96].copy_from_slice(&[17, 21, 18, 22]);
+        nv12[102..106].copy_from_slice(&[19, 23, 20, 24]);
+
+        let frame = visible.to_i420(&nv12[..106], 10, 8).unwrap();
+        assert_eq!((frame.width, frame.height), (4, 4));
+        assert_eq!(frame.y, (1..=16).collect::<Vec<_>>());
+        assert_eq!(frame.u, [17, 18, 19, 20]);
+        assert_eq!(frame.v, [21, 22, 23, 24]);
+        assert!(visible.to_i420(&nv12[..105], 10, 8).is_err());
     }
 }
