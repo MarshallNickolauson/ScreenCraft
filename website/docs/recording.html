@@ -20,6 +20,8 @@
 <p>Choose <b>Camera</b> in the Capture group to record just the camera, with no screen at all. The camera is the picture, so every editing tool still works: jump cuts, captions, zooms, music, sound levels and export. Switch on <b>9:16</b> to record vertically, like a phone video: a landscape camera is cropped to 9:16 around its centre, and a phone held upright is used as it is. When the recording ends, the editor opens with the pauses in your speech already switched off as jump cuts.</p>
 <h2>Vertical areas</h2>
 <p>With <b>Area</b> chosen, the <b>9:16</b> switch keeps the area you draw tall and narrow, for screen recordings made for a phone.</p>
+<h2>Select an area with an MCP client</h2>
+<p>On Windows and macOS, turn on <b>Allow agent recording</b> on the recorder bar. A connected client can call <code>list_displays()</code> to find the monitors and their sizes in pixels. While the recorder is idle, <code>set_capture_area(display_id, x, y, width, height)</code> selects an area. Measure the offsets in physical pixels from the top-left corner of that monitor. Check the outline, then use <b>Record</b> or call <code>start_recording()</code>.</p>
 <h2>Long recordings</h2>
 <p>When you stop, ScreenCraft builds a lightweight preview in the background so editing stays smooth even for recordings of an hour or more. Your original footage is never modified.</p>
 </article></div>

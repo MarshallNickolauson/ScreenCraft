@@ -480,6 +480,16 @@ impl App {
             return;
         }
         let reply = match request {
+            Request::ListDisplays(_) => self.rec.control_displays().map_or_else(Reply::Error, Reply::Displays),
+            Request::SetCaptureArea(area) => match self.rec.set_control_area(&area) {
+                Ok(()) => {
+                    self.area_picker = None;
+                    self.hover_window = None;
+                    ctx.request_repaint();
+                    Reply::CaptureArea(area)
+                }
+                Err(error) => Reply::Error(error),
+            },
             Request::Status => Reply::Ok(self.sessions.status(self.rec.phase, self.rec.elapsed_ms())),
             Request::Start => match self.rec.phase {
                 Phase::Idle => match self.begin_recording(ctx, true) {
@@ -828,7 +838,12 @@ impl App {
             _ => None,
         };
         if let Some((rect, style)) = outline {
-            crate::area::draw_frame(&ctx, rect, style, self.rec.displays());
+            // Displays with different DPI settings can overlap in logical coordinates.
+            let frame_displays = match (self.rec.mode, self.rec.area_display()) {
+                (Mode::Area, Some(display)) => std::slice::from_ref(display),
+                _ => self.rec.displays(),
+            };
+            crate::area::draw_frame(&ctx, rect, style, frame_displays);
         }
         if self.show_permissions {
             self.show_permissions = crate::permissions::show(&ctx, &mut self.rec);

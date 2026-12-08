@@ -20,7 +20,68 @@ const CLOSED_APP: &str =
 pub enum Request {
     Start,
     Status,
-    Stop { recording_id: String },
+    Stop {
+        recording_id: String,
+    },
+    ListDisplays(ListDisplaysParams),
+    SetCaptureArea(CaptureArea),
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ListDisplaysParams {}
+
+/// A rectangle in physical pixels relative to the selected display's top-left corner.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct CaptureArea {
+    /// Display ID returned by list_displays.
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 4_294_967_295u32)))]
+    pub display_id: u32,
+    /// Horizontal offset in physical pixels from the display's left edge.
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 4_294_967_295u32)))]
+    pub x: u32,
+    /// Vertical offset in physical pixels from the display's top edge.
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 4_294_967_295u32)))]
+    pub y: u32,
+    /// Width in physical pixels.
+    #[serde(deserialize_with = "deserialize_dimension")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 2, max = 4_294_967_295u32)))]
+    pub width: u32,
+    /// Height in physical pixels.
+    #[serde(deserialize_with = "deserialize_dimension")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 2, max = 4_294_967_295u32)))]
+    pub height: u32,
+}
+
+fn deserialize_dimension<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u32, D::Error> {
+    let dimension = u32::deserialize(deserializer)?;
+    if dimension < 2 {
+        return Err(serde::de::Error::custom(
+            "capture dimensions must be at least 2 pixels",
+        ));
+    }
+    Ok(dimension)
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub struct ControlDisplay {
+    pub display_id: u32,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub is_primary: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub struct DisplayList {
+    pub displays: Vec<ControlDisplay>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -36,6 +97,8 @@ pub struct Snapshot {
 #[serde(rename_all = "snake_case")]
 pub enum Reply {
     Ok(Snapshot),
+    Displays(DisplayList),
+    CaptureArea(CaptureArea),
     Error(String),
 }
 
@@ -114,6 +177,8 @@ type Dispatch = std::sync::Arc<dyn Fn(Command) -> io::Result<()> + Send + Sync>;
 #[serde(rename_all = "snake_case")]
 enum ClientReply<T> {
     Ok(T),
+    Displays(T),
+    CaptureArea(T),
     Error(String),
 }
 
@@ -138,7 +203,9 @@ pub async fn request<T: DeserializeOwned>(request: &Request) -> io::Result<T> {
         })??;
     let data = read_frame(&mut BufReader::new(stream.take(MAX_FRAME + 1))).await?;
     match serde_json::from_slice::<ClientReply<T>>(&data)? {
-        ClientReply::Ok(data) => Ok(data),
+        ClientReply::Ok(data) | ClientReply::Displays(data) | ClientReply::CaptureArea(data) => {
+            Ok(data)
+        }
         ClientReply::Error(error) => Err(io::Error::other(error)),
     }
 }
@@ -199,5 +266,100 @@ async fn serve(mut stream: impl AsyncRead + AsyncWrite + Unpin, dispatch: Dispat
     };
     if let Ok(bytes) = encode_frame(&reply) {
         let _ = tokio::time::timeout(OPEN_TIMEOUT, stream.write_all(&bytes)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn capture_area_wire_round_trip_preserves_the_rectangle() {
+        let area = CaptureArea {
+            display_id: 42,
+            x: 0,
+            y: 120,
+            width: 640,
+            height: 480,
+        };
+        let expected = json!({
+            "command": "set_capture_area", "display_id": 42, "x": 0, "y": 120,
+            "width": 640, "height": 480
+        });
+        assert_eq!(
+            serde_json::to_value(Request::SetCaptureArea(area)).unwrap(),
+            expected
+        );
+        assert!(matches!(
+            serde_json::from_value(expected).unwrap(),
+            Request::SetCaptureArea(decoded) if decoded == area
+        ));
+        let result = serde_json::to_value(Reply::CaptureArea(area)).unwrap();
+        assert!(matches!(
+            serde_json::from_value::<ClientReply<CaptureArea>>(result).unwrap(),
+            ClientReply::CaptureArea(decoded) if decoded == area
+        ));
+    }
+
+    #[test]
+    fn capture_area_wire_rejects_invalid_values_and_unknown_fields() {
+        let valid = json!({
+            "command": "set_capture_area", "display_id": 42, "x": 0, "y": 120,
+            "width": 640, "height": 480
+        });
+        for (field, value) in [
+            ("display_id", json!(-1)),
+            ("x", json!(1.5)),
+            ("y", json!(u64::from(u32::MAX) + 1)),
+            ("width", json!(1)),
+            ("height", json!(0)),
+            ("other", json!(true)),
+        ] {
+            let mut invalid = valid.clone();
+            invalid[field] = value;
+            assert!(
+                serde_json::from_value::<Request>(invalid).is_err(),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn display_list_wire_has_no_arguments_and_returns_display_dimensions() {
+        let expected = json!({"command": "list_displays"});
+        assert_eq!(
+            serde_json::to_value(Request::ListDisplays(ListDisplaysParams {})).unwrap(),
+            expected
+        );
+        assert!(matches!(
+            serde_json::from_value(expected).unwrap(),
+            Request::ListDisplays(_)
+        ));
+        assert!(serde_json::from_value::<Request>(
+            json!({"command": "list_displays", "other": true})
+        )
+        .is_err());
+        let result = serde_json::to_value(Reply::Displays(DisplayList {
+            displays: vec![ControlDisplay {
+                display_id: 42,
+                name: "Example".into(),
+                width: 1920,
+                height: 1080,
+                is_primary: true,
+            }],
+        }))
+        .unwrap();
+        assert_eq!(
+            result,
+            json!({"displays": {"displays": [{
+                "display_id": 42, "name": "Example", "width": 1920,
+                "height": 1080, "is_primary": true
+            }]}})
+        );
+        assert!(matches!(
+            serde_json::from_value::<ClientReply<DisplayList>>(result).unwrap(),
+            ClientReply::Displays(decoded) if decoded.displays[0].display_id == 42
+        ));
     }
 }

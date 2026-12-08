@@ -3,7 +3,8 @@ use rmcp::{
     Json, RoleServer, ServerHandler, ServiceExt,
 };
 use schemars::JsonSchema;
-use screencraft_control::Request;
+use screencraft_control::{CaptureArea, DisplayList, ListDisplaysParams, Request};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::process::ExitCode;
 
@@ -69,6 +70,31 @@ impl RecordingServer {
         }
         run_request(Request::Stop { recording_id }, context).await
     }
+
+    /// List connected displays with their IDs and physical pixel dimensions.
+    #[tool(annotations(read_only_hint = true, open_world_hint = false))]
+    async fn list_displays(
+        &self,
+        Parameters(params): Parameters<ListDisplaysParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<DisplayList>, String> {
+        run_request(Request::ListDisplays(params), context).await
+    }
+
+    /// Set a rectangle for the next recording while the recorder is idle. Use physical pixels relative to the selected display's top-left corner.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = true,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    async fn set_capture_area(
+        &self,
+        Parameters(area): Parameters<CaptureArea>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<CaptureArea>, String> {
+        run_request(Request::SetCaptureArea(area), context).await
+    }
 }
 
 #[tool_handler(
@@ -77,10 +103,10 @@ impl RecordingServer {
 )]
 impl ServerHandler for RecordingServer {}
 
-async fn run_request(
+async fn run_request<T: DeserializeOwned>(
     request: Request,
     context: RequestContext<RoleServer>,
-) -> Result<Json<RecordingStatus>, String> {
+) -> Result<Json<T>, String> {
     tokio::select! {
         biased;
         _ = context.ct.cancelled() => Err("The MCP request was cancelled.".into()),
@@ -132,10 +158,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exposes_three_tools_with_structured_results() {
+    fn exposes_five_tools_with_structured_results() {
         let router = RecordingServer::tool_router();
         let tools = router.list_all();
-        assert_eq!(tools.len(), 3);
+        assert_eq!(tools.len(), 5);
         for name in ["start_recording", "get_recording_status", "stop_recording"] {
             let tool = router.get(name).unwrap();
             let output = tool.output_schema.as_ref().unwrap();
@@ -155,5 +181,41 @@ mod tests {
             stop.input_schema["properties"]["recording_id"]["minLength"],
             1
         );
+    }
+
+    #[test]
+    fn capture_area_tools_describe_their_arguments_results_and_effects() {
+        let router = RecordingServer::tool_router();
+        let displays = router.get("list_displays").unwrap();
+        assert_eq!(displays.input_schema["additionalProperties"], false);
+        let display_annotations = displays.annotations.as_ref().unwrap();
+        assert_eq!(display_annotations.read_only_hint, Some(true));
+        assert_eq!(display_annotations.open_world_hint, Some(false));
+        let displays_schema = displays.output_schema.as_ref().unwrap();
+        assert_eq!(displays_schema["properties"]["displays"]["type"], "array");
+
+        let area = router.get("set_capture_area").unwrap();
+        let area_annotations = area.annotations.as_ref().unwrap();
+        assert_eq!(area_annotations.read_only_hint, Some(false));
+        assert_eq!(area_annotations.destructive_hint, Some(true));
+        assert_eq!(area_annotations.idempotent_hint, Some(true));
+        assert_eq!(area_annotations.open_world_hint, Some(false));
+        assert_eq!(area.input_schema["additionalProperties"], false);
+        let required = area.input_schema["required"].as_array().unwrap();
+        let output = area.output_schema.as_ref().unwrap();
+        for (field, minimum) in [
+            ("display_id", 0.0),
+            ("x", 0.0),
+            ("y", 0.0),
+            ("width", 2.0),
+            ("height", 2.0),
+        ] {
+            let property = &area.input_schema["properties"][field];
+            assert!(required.iter().any(|name| name == field));
+            assert_eq!(property["type"], "integer");
+            assert_eq!(property["minimum"].as_f64(), Some(minimum));
+            assert_eq!(property["maximum"].as_f64(), Some(f64::from(u32::MAX)));
+            assert_eq!(output["properties"][field]["type"], "integer");
+        }
     }
 }

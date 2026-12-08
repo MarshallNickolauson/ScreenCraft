@@ -371,6 +371,10 @@ impl Recorder {
         }
     }
 
+    pub fn area_display(&self) -> Option<&DisplayInfo> {
+        self.displays().iter().find(|d| Some(d.id) == self.display && d.width > 0.0 && d.height > 0.0)
+    }
+
     /// Everything needed to start, from the current selections.
     pub fn build_options(&self, prefs: &Prefs) -> Result<RecordOptions, String> {
         let stamp = timestamp();
