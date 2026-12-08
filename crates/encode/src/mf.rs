@@ -83,12 +83,15 @@ unsafe fn drain(mft: &IMFTransform, provides_samples: bool, out_size: u32) -> wi
         };
         let mut buf = [MFT_OUTPUT_DATA_BUFFER { dwStreamID: 0, pSample: ManuallyDrop::new(sample), dwStatus: 0, pEvents: ManuallyDrop::new(None) }];
         let mut status = 0u32;
-        match mft.ProcessOutput(0, &mut buf, &mut status) {
+        let result = mft.ProcessOutput(0, &mut buf, &mut status);
+        // Reclaim both COM references even when ProcessOutput produces no sample.
+        let sample = ManuallyDrop::into_inner(std::mem::replace(&mut buf[0].pSample, ManuallyDrop::new(None)));
+        let _events = ManuallyDrop::into_inner(std::mem::replace(&mut buf[0].pEvents, ManuallyDrop::new(None)));
+        match result {
             Ok(()) => {
-                if let Some(s) = ManuallyDrop::into_inner(std::mem::replace(&mut buf[0].pSample, ManuallyDrop::new(None))) {
+                if let Some(s) = sample {
                     out.push(s);
                 }
-                let _ = ManuallyDrop::into_inner(std::mem::replace(&mut buf[0].pEvents, ManuallyDrop::new(None)));
             }
             Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => break,
             Err(e) => return Err(e),
