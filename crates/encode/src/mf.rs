@@ -113,6 +113,8 @@ impl MfH264Encoder {
         init()?;
         unsafe {
             let mft: IMFTransform = CoCreateInstance(&CLSID_MSH264EncoderMFT, None, CLSCTX_INPROC_SERVER).map_err(|e| err("no H.264 encoder", e))?;
+            // The MP4 muxer writes samples in presentation order.
+            mft.GetAttributes().and_then(|a| a.SetUINT32(&MF_LOW_LATENCY, 1)).map_err(|e| err("encoder low latency", e))?;
             let fps = (cfg.fps_num, cfg.fps_den.max(1));
             let out_t = video_type(&MFVideoFormat_H264, cfg.width, cfg.height, fps).map_err(|e| err("encoder type", e))?;
             out_t.SetUINT32(&MF_MT_AVG_BITRATE, cfg.bitrate_kbps.saturating_mul(1000)).map_err(|e| err("bitrate", e))?;
