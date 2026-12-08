@@ -205,6 +205,8 @@ impl MfH264Decoder {
         init()?;
         unsafe {
             let mft: IMFTransform = CoCreateInstance(&CLSID_MSH264DecoderMFT, None, CLSCTX_INPROC_SERVER).map_err(|e| err("no H.264 decoder", e))?;
+            // The editor requests one access unit at a time for scrubbing.
+            mft.GetAttributes().and_then(|a| a.SetUINT32(&MF_LOW_LATENCY, 1)).map_err(|e| err("decoder low latency", e))?;
             let in_t = MFCreateMediaType().map_err(|e| err("decoder type", e))?;
             in_t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(|e| err("decoder type", e))?;
             in_t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264).map_err(|e| err("decoder type", e))?;
