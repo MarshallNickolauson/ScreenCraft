@@ -21,7 +21,7 @@ pub fn recording_settings(ctx: &egui::Context, mut enabled: bool, error: Option<
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(18)).show(ui, |ui| {
             ui.heading("Agent access");
             ui.add_space(8.0);
-            if ui.checkbox(&mut enabled, AGENT_RECORDING_LABEL).changed() {
+            if ui.checkbox(&mut enabled, AGENT_RECORDING_LABEL).on_hover_cursor(egui::CursorIcon::PointingHand).changed() {
                 change = Some(enabled);
             }
             ui.label(AGENT_RECORDING_HINT);

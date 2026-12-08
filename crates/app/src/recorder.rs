@@ -1263,7 +1263,7 @@ fn mcp_button(ui: &mut egui::Ui, rect: Rect, id: &'static str, label: &'static s
 
 fn agent_checkbox(ui: &mut egui::Ui, rect: Rect, mut allowed: bool) -> Option<Action> {
     let response = ui.place(rect, egui::Checkbox::new(&mut allowed, AGENT_RECORDING_LABEL));
-    response.on_hover_text(AGENT_RECORDING_HINT).changed()
+    response.on_hover_text(AGENT_RECORDING_HINT).on_hover_cursor(egui::CursorIcon::PointingHand).changed()
         .then_some(Action::SetAgentRecordingAllowed(allowed))
 }
 
@@ -1450,6 +1450,14 @@ mod mcp_indicator_tests {
                 Pos2::new(bounds.x1 as f32, bounds.y1 as f32),
             );
             assert!(screen.contains_rect(checkbox));
+
+            for x in [checkbox.left() + 8.0, checkbox.center().x] {
+                let hover = input(vec![egui::Event::PointerMoved(Pos2::new(x, checkbox.center().y))]);
+                let out = ctx.run_ui(hover, |ui| {
+                    assert!(matches!(recorder.show(ui, &mut prefs), Action::None));
+                });
+                assert_eq!(out.platform_output.cursor_icon, egui::CursorIcon::PointingHand);
+            }
 
             let mut click = |position| {
                 let mut actions = Vec::new();
