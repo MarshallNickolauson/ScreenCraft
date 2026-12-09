@@ -4,6 +4,8 @@
 
 - **Capture areas through MCP.** On Windows and macOS, an allowed MCP client can list
   displays and select an exact rectangle in pixels before starting a recording.
+  The CLI discovers which tools the running desktop app supports and notifies the
+  MCP client when that list changes.
 
 - **Jump cuts.** *Auto jump cuts* finds the pauses in your speech and switches those stretches off:
   they stay on the timeline, greyed out, but playback skips them and the export leaves them out.

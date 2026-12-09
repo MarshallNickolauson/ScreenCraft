@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-use screencraft_control::{request, Listener, Reply, Request, Snapshot};
+use screencraft_control::{request, ControlCapabilities, Listener, Reply, Request, Snapshot};
 use serde_json::{json, Value};
 use std::fs::{self, DirBuilder};
 use std::io::{BufRead, BufReader, Write};
@@ -107,6 +107,7 @@ fn exercise_listener(home: PathBuf) {
             duration_ms: 123,
             project_path: Some("recording.screencraft".into()),
             screen_path: Some("screen.mp4".into()),
+            control: None,
         }))
         .unwrap();
     let mut response = String::new();
@@ -158,8 +159,11 @@ fn exercise_listener(home: PathBuf) {
                 duration_ms: 0,
                 project_path: None,
                 screen_path: None,
+                control: Some(ControlCapabilities::for_desktop()),
             }))
             .unwrap();
-        assert_eq!(client.join().unwrap()["state"], "idle");
+        let status = client.join().unwrap();
+        assert_eq!(status["state"], "idle");
+        assert_eq!(status["control"], json!(ControlCapabilities::for_desktop()));
     });
 }

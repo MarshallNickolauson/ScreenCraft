@@ -84,6 +84,32 @@ pub struct DisplayList {
     pub displays: Vec<ControlDisplay>,
 }
 
+/// Version of the local desktop control protocol, independent of the MCP version.
+pub const CONTROL_PROTOCOL_VERSION: u32 = 1;
+pub const RECORDING_TOOLS: [&str; 3] =
+    ["get_recording_status", "start_recording", "stop_recording"];
+pub const CAPTURE_AREA_TOOLS: [&str; 2] = ["list_displays", "set_capture_area"];
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ControlCapabilities {
+    pub protocol_version: u32,
+    /// MCP tool names supported by this desktop build and platform.
+    pub tools: Vec<String>,
+}
+
+impl ControlCapabilities {
+    pub fn for_desktop() -> Self {
+        let mut tools: Vec<_> = RECORDING_TOOLS.into_iter().map(String::from).collect();
+        if cfg!(any(windows, target_os = "macos")) {
+            tools.extend(CAPTURE_AREA_TOOLS.map(String::from));
+        }
+        Self {
+            protocol_version: CONTROL_PROTOCOL_VERSION,
+            tools,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Snapshot {
     pub state: &'static str,
@@ -91,6 +117,9 @@ pub struct Snapshot {
     pub duration_ms: u64,
     pub project_path: Option<PathBuf>,
     pub screen_path: Option<PathBuf>,
+    /// Only the read-only status query carries capability discovery.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control: Option<ControlCapabilities>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -273,6 +302,43 @@ async fn serve(mut stream: impl AsyncRead + AsyncWrite + Unpin, dispatch: Dispat
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn status_advertises_platform_tools_in_a_legacy_readable_reply() {
+        let reply = Reply::Ok(Snapshot {
+            state: "idle",
+            recording_id: None,
+            duration_ms: 0,
+            project_path: None,
+            screen_path: None,
+            control: Some(ControlCapabilities::for_desktop()),
+        });
+        let wire = encode_frame(&reply).unwrap();
+        #[derive(Deserialize)]
+        struct LegacyStatus {
+            state: String,
+            duration_ms: u64,
+        }
+        let ClientReply::Ok(legacy) =
+            serde_json::from_slice::<ClientReply<LegacyStatus>>(&wire).unwrap()
+        else {
+            panic!("expected a status reply");
+        };
+        assert_eq!((legacy.state.as_str(), legacy.duration_ms), ("idle", 0));
+        let wire: serde_json::Value = serde_json::from_slice(&wire).unwrap();
+        let advertised: ControlCapabilities =
+            serde_json::from_value(wire["ok"]["control"].clone()).unwrap();
+        assert_eq!(advertised.protocol_version, CONTROL_PROTOCOL_VERSION);
+        assert!(RECORDING_TOOLS
+            .iter()
+            .all(|tool| advertised.tools.iter().any(|name| name == tool)));
+        for tool in CAPTURE_AREA_TOOLS {
+            assert_eq!(
+                advertised.tools.iter().any(|name| name == tool),
+                cfg!(any(windows, target_os = "macos"))
+            );
+        }
+    }
 
     #[test]
     fn capture_area_wire_round_trip_preserves_the_rectangle() {

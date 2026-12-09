@@ -42,6 +42,13 @@ codex mcp add screencraft -- "$PWD/target/release/screencraft-cli" mcp
 
 ## Recording
 
+The CLI asks the running desktop app which tools its local control protocol supports.
+Apps that predate capability discovery expose the three recording tools. When the app
+is closed or agent recording is disabled, those tools stay listed and explain how
+to connect when called. An incompatible control protocol yields an empty tool list.
+The CLI refreshes the list on request and sends an MCP list-change notification when
+the available tools change, including when you open or restart ScreenCraft.
+
 | Tool | Result |
 | --- | --- |
 | `list_displays()` | Lists available displays with `display_id`, `name`, `width`, `height` in physical pixels, and `is_primary`. |
@@ -60,9 +67,8 @@ DPI settings. List displays again after changing the monitor layout.
 The entire rectangle must fit on one display and be at least 2 × 2 pixels.
 An invalid request keeps the current selection. The rectangle selects source
 pixels; the recorder's output resolution limit and the encoder's even dimensions
-still apply to the saved video. The Linux backend chooses a source in the desktop
-portal at recording time, so these two preselection tools report that this
-operation is unavailable there.
+still apply to the saved video. On Linux, select the source in the desktop portal
+when recording starts. The CLI lists the three recording tools there.
 
 When an agent starts a recording, the ScreenCraft recorder bar expands for the
 three-second countdown without requesting keyboard focus. It says that an agent

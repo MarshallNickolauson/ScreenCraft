@@ -33,6 +33,7 @@ impl Sessions {
             },
             project_path: None,
             screen_path: None,
+            control: None,
         }
     }
 
@@ -81,6 +82,7 @@ impl Sessions {
                     duration_ms: f.duration_ms as u64,
                     screen_path: Some(project_path.join(&f.project.media.screen)),
                     project_path: Some(project_path),
+                    control: None,
                 }),
                 Err(error) => Reply::Error(format!("Cannot resolve saved recording path: {error}")),
             },

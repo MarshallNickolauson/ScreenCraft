@@ -5,7 +5,7 @@ use crate::editor::EditorState;
 use crate::prefs::Prefs;
 use crate::recorder::{Action, Evt, Mode, Phase, Recorder};
 use crate::recording_sessions::Sessions;
-use screencraft_control::{Command, Listener, Reply, Request};
+use screencraft_control::{Command, ControlCapabilities, Listener, Reply, Request, Snapshot};
 use eframe::egui::{self, Pos2, Vec2, ViewportBuilder, ViewportCommand, ViewportId};
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -490,7 +490,10 @@ impl App {
                 }
                 Err(error) => Reply::Error(error),
             },
-            Request::Status => Reply::Ok(self.sessions.status(self.rec.phase, self.rec.elapsed_ms())),
+            Request::Status => Reply::Ok(Snapshot {
+                control: Some(ControlCapabilities::for_desktop()),
+                ..self.sessions.status(self.rec.phase, self.rec.elapsed_ms())
+            }),
             Request::Start => match self.rec.phase {
                 Phase::Idle => match self.begin_recording(ctx, true) {
                     Ok(()) => return self.sessions.wait_for_start(send),
