@@ -143,7 +143,7 @@ pub fn draw_frame(ctx: &egui::Context, rect: PRect, style: &'static str, display
         .or(displays.first());
     let (dx, dy, dw, dh) = d.map(|d| (d.x as f32, d.y as f32, d.width as f32, d.height as f32)).unwrap_or((0.0, 0.0, 1440.0, 900.0));
     let builder = ViewportBuilder::default()
-        .with_title("frame")
+        .with_title(screencraft_capture::AREA_OVERLAY_TITLE)
         .with_position(Pos2::new(dx, dy))
         .with_inner_size([dw, dh])
         .with_decorations(false)
@@ -154,6 +154,8 @@ pub fn draw_frame(ctx: &egui::Context, rect: PRect, style: &'static str, display
         .with_mouse_passthrough(true)
         .with_always_on_top();
     ctx.show_viewport_immediate(ViewportId::from_hash_of(("frame", style)), builder, |ui, _| {
+        #[cfg(windows)]
+        screencraft_capture::monitors::exclude_capture_outline();
         let full = ui.max_rect();
         let (dx, dy) = ui.input(|i| i.viewport().inner_rect).map(|r| (r.min.x, r.min.y)).unwrap_or((dx, dy));
         let hole = Rect::from_min_size(Pos2::new(rect.x as f32 - dx, rect.y as f32 - dy), Vec2::new(rect.width as f32, rect.height as f32));

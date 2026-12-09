@@ -159,6 +159,9 @@ pub fn even(v: f64) -> u32 {
     n - (n % 2)
 }
 
+/// Title shared with the native click-through outline viewport.
+pub const AREA_OVERLAY_TITLE: &str = "ScreenCraft capture outline";
+
 /// Keep one of our own windows (the recording bar) out of the captured picture. Needed where
 /// the capture API can't exclude windows itself (Windows desktop duplication). `hwnd` is the
 /// native window handle; returns whether anything was changed.
