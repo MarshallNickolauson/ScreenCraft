@@ -47,7 +47,14 @@ pub struct DisplayInfo {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    /// Capture pixels per logical point on this display.
+    #[serde(default = "unit_scale")]
+    pub scale: f64,
     pub is_main: bool,
+}
+
+fn unit_scale() -> f64 {
+    1.0
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

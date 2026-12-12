@@ -1,5 +1,6 @@
 target/
 dist/
+.venv/
 node_modules/
 .DS_Store
 # third-party reverse-engineering toolkit used for research (own git history)

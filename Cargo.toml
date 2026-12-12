@@ -8,6 +8,8 @@ members = [
     "crates/engine",
     "crates/render",
     "crates/app",
+    "crates/control",
+    "crates/cli",
 ]
 
 [workspace.package]

@@ -151,7 +151,7 @@ Build from source (needs `xdg-desktop-portal` with a ScreenCast backend and Pipe
 ```bash
 sudo apt install build-essential cmake pkg-config libpipewire-0.3-dev libasound2-dev \
      libclang-dev libx11-dev libxtst-dev libxi-dev libwayland-dev libxkbcommon-dev
-cargo build --release -p screencraft
+cargo build --locked --release -p screencraft -p screencraft-cli
 ./target/release/screencraft
 ```
 
@@ -173,6 +173,11 @@ Needs [Rust](https://rustup.rs), CMake and the Xcode command line tools. If `lib
 installer, `screencraft_0_4_0.dmg` (named after the version, like the Windows installer).
 
 ## Using it
+
+To let local MCP clients record with ScreenCraft, select **Allow agent recording** next
+to **Record** on the recorder bar, or open **Settings** in the editor. The native `screencraft-cli mcp`
+uses the normal recorder and shows an MCP indicator with the recording controls.
+See the [Windows, macOS and Linux setup instructions](mcp/README.md).
 
 1. Pick **Display / Window / Area**, choose the camera and audio inputs, press **Record** (or the
    shortcut). Press **Stop** in the bar, or use the shortcut again.

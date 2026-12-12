@@ -50,6 +50,8 @@ pub fn list_sources() -> Result<Sources, String> {
                 y: f.origin.y,
                 width: f.size.width,
                 height: f.size.height,
+                scale: SCContentFilter::create().with_display(d).with_excluding_windows(&[]).build()
+                    .map(|filter| filter.point_pixel_scale().max(1.0) as f64).unwrap_or(1.0),
                 is_main,
             }
         })
@@ -200,6 +202,14 @@ impl Capturer for PlatformCapturer {
                     Target::Camera { .. } => unreachable!(),
                     Target::Area { rect, .. } => {
                         let local = CGRect::new(rect.x - df.origin.x, rect.y - df.origin.y, rect.width, rect.height);
+                        // The monitor layout may have changed since the area was selected.
+                        let scale = f64::from(filter.point_pixel_scale().max(1.0));
+                        if local.origin.x < -0.5 / scale || local.origin.y < -0.5 / scale
+                            || ((local.origin.x + rect.width) * scale).round() > (df.size.width * scale).round()
+                            || ((local.origin.y + rect.height) * scale).round() > (df.size.height * scale).round()
+                        {
+                            return Err("The capture area is outside this display. Select it again.".into());
+                        }
                         (filter, *rect, Some(local), Some(display.display_id()))
                     }
                     _ => (

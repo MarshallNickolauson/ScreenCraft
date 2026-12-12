@@ -54,6 +54,25 @@ fn path() -> Option<PathBuf> {
 }
 
 impl Prefs {
+    // Keep consent separate so a stale settings save from another window cannot restore it.
+    pub fn mcp_allowed() -> bool {
+        path().is_some_and(|p| p.with_file_name("allow-mcp-recording").is_file())
+    }
+
+    pub fn set_mcp_allowed(enabled: bool) -> std::io::Result<()> {
+        let settings = path().ok_or_else(|| std::io::Error::other("No settings directory"))?;
+        let flag = settings.with_file_name("allow-mcp-recording");
+        if enabled {
+            std::fs::create_dir_all(settings.parent().expect("settings directory"))?;
+            std::fs::write(flag, b"")
+        } else {
+            match std::fs::remove_file(flag) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                result => result,
+            }
+        }
+    }
+
     pub fn load() -> Self {
         let mut p: Self = path()
             .and_then(|p| std::fs::read(p).ok())

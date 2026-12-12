@@ -3,6 +3,7 @@
 pub mod app;
 pub mod area;
 pub mod compressor;
+mod control_area;
 pub mod editor;
 pub mod headless;
 pub mod icons;
@@ -13,6 +14,7 @@ pub mod music;
 pub mod permissions;
 pub mod prefs;
 pub mod recorder;
+mod recording_sessions;
 pub mod srt;
 pub mod whisper;
 pub mod theme;
