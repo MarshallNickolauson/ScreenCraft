@@ -1,8 +1,5 @@
 //! H.264 on Windows through Media Foundation (the operating system's licensed encoder and
 //! decoder). Synchronous transforms: NV12 in / Annex-B out for encoding, the reverse for decoding.
-//!
-//! NOTE: written against the `windows` crate API without a Windows machine at hand; it is
-//! type-checked and exercised by the Windows CI / first run, not by the macOS test suite.
 
 #![allow(non_snake_case)]
 
@@ -10,22 +7,77 @@ use crate::codec::VideoEncoder;
 use crate::h264::{annexb_to_avcc, avcc_to_annexb, build_avcc};
 use crate::types::*;
 use crate::{Error, Result};
+use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
-use std::sync::Once;
-use windows::core::Interface;
+use std::ops::Deref;
+use std::rc::Rc;
+use std::sync::OnceLock;
+use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoDecrementMTAUsage, CoIncrementMTAUsage, CoInitializeEx, CoUninitialize,
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CO_MTA_USAGE_COOKIE,
+};
 
-fn init() -> Result<()> {
-    static ONCE: Once = Once::new();
-    let mut r = Ok(());
-    ONCE.call_once(|| unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if let Err(e) = MFStartup(MF_VERSION, MFSTARTUP_FULL) {
-            r = Err(Error::Codec(format!("Media Foundation failed to start: {e}")));
+pub(crate) struct ComApartment {
+    initialized: bool,
+    _thread_bound: PhantomData<Rc<()>>,
+}
+
+impl ComApartment {
+    pub(crate) fn enter() -> Result<Self> {
+        let status = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        // A caller-owned apartment, such as an STA, is already initialized.
+        if status != RPC_E_CHANGED_MODE {
+            status.ok().map_err(|e| err("initialize COM", e))?;
         }
-    });
-    r
+        Ok(Self { initialized: status.is_ok(), _thread_bound: PhantomData })
+    }
+}
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        if self.initialized {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+struct Transform {
+    inner: Option<IMFTransform>,
+    mta: CO_MTA_USAGE_COOKIE,
+}
+
+impl Transform {
+    fn new(inner: IMFTransform) -> Result<Self> {
+        // Keep the MTA alive while a codec exists between its scoped calls.
+        let mta = unsafe { CoIncrementMTAUsage() }.map_err(|e| err("retain COM MTA", e))?;
+        Ok(Self { inner: Some(inner), mta })
+    }
+}
+
+impl Deref for Transform {
+    type Target = IMFTransform;
+
+    fn deref(&self) -> &IMFTransform {
+        self.inner.as_ref().unwrap()
+    }
+}
+
+impl Drop for Transform {
+    fn drop(&mut self) {
+        let _apartment = ComApartment::enter();
+        drop(self.inner.take());
+        let _ = unsafe { CoDecrementMTAUsage(self.mta) };
+    }
+}
+
+fn startup() -> Result<()> {
+    static STARTED: OnceLock<windows::core::Result<()>> = OnceLock::new();
+    STARTED
+        .get_or_init(|| unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) })
+        .clone()
+        .map_err(|e| err("start Media Foundation", e))
 }
 
 fn err(what: &str, e: windows::core::Error) -> Error {
@@ -98,7 +150,7 @@ unsafe fn drain(mft: &IMFTransform, provides_samples: bool, out_size: u32) -> wi
 }
 
 pub struct MfH264Encoder {
-    mft: IMFTransform,
+    mft: Transform,
     cfg: VideoConfig,
     avcc: Vec<u8>,
     provides: bool,
@@ -110,9 +162,11 @@ unsafe impl Send for MfH264Encoder {}
 
 impl MfH264Encoder {
     pub fn new(cfg: &VideoConfig) -> Result<Self> {
-        init()?;
+        let _apartment = ComApartment::enter()?;
+        startup()?;
         unsafe {
             let mft: IMFTransform = CoCreateInstance(&CLSID_MSH264EncoderMFT, None, CLSCTX_INPROC_SERVER).map_err(|e| err("no H.264 encoder", e))?;
+            let mft = Transform::new(mft)?;
             let fps = (cfg.fps_num, cfg.fps_den.max(1));
             let out_t = video_type(&MFVideoFormat_H264, cfg.width, cfg.height, fps).map_err(|e| err("encoder type", e))?;
             out_t.SetUINT32(&MF_MT_AVG_BITRATE, cfg.bitrate_kbps.saturating_mul(1000)).map_err(|e| err("bitrate", e))?;
@@ -156,6 +210,7 @@ impl VideoEncoder for MfH264Encoder {
     }
 
     fn encode(&mut self, f: &I420, pts_us: i64) -> Result<Vec<Packet>> {
+        let _apartment = ComApartment::enter()?;
         if f.width != self.cfg.width || f.height != self.cfg.height {
             return Err(Error::Config("frame size changed mid-stream".into()));
         }
@@ -177,6 +232,7 @@ impl VideoEncoder for MfH264Encoder {
     }
 
     fn flush(&mut self) -> Result<Vec<Packet>> {
+        let _apartment = ComApartment::enter()?;
         let samples = unsafe {
             self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0).map_err(|e| err("flush", e))?;
             self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0).map_err(|e| err("flush", e))?;
@@ -187,7 +243,7 @@ impl VideoEncoder for MfH264Encoder {
 }
 
 pub struct MfH264Decoder {
-    mft: IMFTransform,
+    mft: Transform,
     params: Vec<Vec<u8>>,
     length_size: usize,
     provides: bool,
@@ -202,9 +258,11 @@ unsafe impl Send for MfH264Decoder {}
 
 impl MfH264Decoder {
     pub fn new(params: &[Vec<u8>], length_size: usize) -> Result<Self> {
-        init()?;
+        let _apartment = ComApartment::enter()?;
+        startup()?;
         unsafe {
             let mft: IMFTransform = CoCreateInstance(&CLSID_MSH264DecoderMFT, None, CLSCTX_INPROC_SERVER).map_err(|e| err("no H.264 decoder", e))?;
+            let mft = Transform::new(mft)?;
             let in_t = MFCreateMediaType().map_err(|e| err("decoder type", e))?;
             in_t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(|e| err("decoder type", e))?;
             in_t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264).map_err(|e| err("decoder type", e))?;
@@ -239,6 +297,7 @@ impl MfH264Decoder {
 
     /// Feed one length-prefixed access unit; returns the picture when one is ready.
     pub fn decode(&mut self, sample: &[u8]) -> Result<Option<I420>> {
+        let _apartment = ComApartment::enter()?;
         let key = sample.len() > self.length_size && {
             // an IDR slice carries the parameter sets in front of it for the decoder
             let mut i = 0;

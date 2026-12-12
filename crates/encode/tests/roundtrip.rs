@@ -136,6 +136,44 @@ fn threaded_exporter_matches_inline() {
     assert_eq!(on_disk, inline);
 }
 
+#[cfg(target_os = "windows")]
+#[test]
+fn threaded_h264_export_initializes_worker_com() {
+    use std::sync::{mpsc, Arc};
+    use windows::Win32::System::Com::{
+        CoGetApartmentType, APTTYPE, APTTYPEQUALIFIER, APTTYPEQUALIFIER_NONE, APTTYPE_MTA,
+    };
+
+    // Sink writes run on the encoder thread after Media Foundation produces packets.
+    type Apartment = windows::core::Result<(APTTYPE, APTTYPEQUALIFIER)>;
+    struct ApartmentSink(Option<mpsc::Sender<Apartment>>);
+
+    impl Sink for ApartmentSink {
+        fn apply(&mut self, _: &WriteAt) -> std::io::Result<()> {
+            if let Some(tx) = self.0.take() {
+                let (mut apartment, mut qualifier) = (APTTYPE::default(), APTTYPEQUALIFIER::default());
+                let result = unsafe { CoGetApartmentType(&mut apartment, &mut qualifier) };
+                let _ = tx.send(result.map(|()| (apartment, qualifier)));
+            }
+            Ok(())
+        }
+    }
+
+    let (tx, rx) = mpsc::channel();
+    let video = VideoConfig::new(VideoCodec::H264, W, H, 30);
+    let ex = ThreadedExporter::spawn(
+        ExportSettings { container: Container::Mp4, video, audio: vec![] },
+        Box::new(ApartmentSink(Some(tx))),
+    )
+    .unwrap();
+    let submit = ex.push_video(Arc::new(frame(0)), 0);
+    let summary = ex.finish().expect("Media Foundation worker failed");
+    submit.unwrap();
+    assert_eq!(summary.video_frames, 1);
+    assert_eq!(summary.encoder, "Media Foundation");
+    assert_eq!(rx.recv().unwrap().unwrap(), (APTTYPE_MTA, APTTYPEQUALIFIER_NONE), "encoder worker COM apartment");
+}
+
 #[cfg(feature = "vp9")]
 #[test]
 fn vp9_webm() {
