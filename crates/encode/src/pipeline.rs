@@ -295,11 +295,32 @@ pub struct ThreadedExporter {
 
 impl ThreadedExporter {
     pub fn spawn(settings: ExportSettings, mut sink: Box<dyn Sink + Send>) -> Result<Self> {
-        let mut ex = Exporter::new(settings)?;
+        enum Start {
+            Ready(Exporter),
+            OnWorker(ExportSettings, SyncSender<()>),
+        }
+
+        let (start, started) = if cfg!(target_os = "windows") && settings.video.codec == VideoCodec::H264 {
+            let (ready, started) = sync_channel(1);
+            (Start::OnWorker(settings, ready), Some(started))
+        } else {
+            (Start::Ready(Exporter::new(settings)?), None)
+        };
         let (tx, rx) = sync_channel::<Msg>(6);
         let join = std::thread::Builder::new()
             .name("screencraft-encode".into())
             .spawn(move || -> Result<ExportSummary> {
+                // Open and drop the Media Foundation transform in the worker's own apartment.
+                #[cfg(target_os = "windows")]
+                let _apartment = matches!(&start, Start::OnWorker(..)).then(crate::mf::ComApartment::enter).transpose()?;
+                let mut ex = match start {
+                    Start::Ready(ex) => ex,
+                    Start::OnWorker(settings, ready) => {
+                        let ex = Exporter::new(settings)?;
+                        let _ = ready.send(());
+                        ex
+                    }
+                };
                 let mut drain = |ex: &mut Exporter| -> Result<()> {
                     while let Some(op) = ex.poll() {
                         sink.apply(&op)?;
@@ -320,6 +341,12 @@ impl ThreadedExporter {
                 }
                 Err(Error::State("export abandoned before finish".into()))
             })?;
+        if started.is_some_and(|started| started.recv().is_err()) {
+            return match join.join() {
+                Ok(Err(err)) => Err(err),
+                _ => Err(Error::State("encoder thread stopped during startup".into())),
+            };
+        }
         Ok(Self { tx: Some(tx), join: Some(join) })
     }
 
