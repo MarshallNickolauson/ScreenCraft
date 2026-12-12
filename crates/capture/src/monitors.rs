@@ -175,3 +175,25 @@ pub fn windows() -> Vec<WindowEntry> {
         })
         .collect()
 }
+
+/// DXGI duplicates the composed desktop. Keep the visual area outline on the user's display
+/// while excluding this separate egui viewport from previews and recordings.
+pub fn exclude_capture_outline() {
+    unsafe extern "system" fn exclude(hwnd: HWND, _: LPARAM) -> BOOL {
+        let mut title = [0u16; 64];
+        let length = unsafe { GetWindowTextW(hwnd, &mut title) } as usize;
+        if crate::AREA_OVERLAY_TITLE.encode_utf16().eq(title[..length].iter().copied()) {
+            let mut affinity = 0;
+            unsafe {
+                if GetWindowDisplayAffinity(hwnd, &mut affinity).is_err() || affinity != WDA_EXCLUDEFROMCAPTURE.0 {
+                    let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+                }
+            }
+        }
+        true.into()
+    }
+    unsafe {
+        let thread = ::windows::Win32::System::Threading::GetCurrentThreadId();
+        let _ = EnumThreadWindows(thread, Some(exclude), LPARAM(0));
+    }
+}
