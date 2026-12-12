@@ -50,6 +50,8 @@ pub fn list_sources() -> Result<Sources, String> {
                 y: f.origin.y,
                 width: f.size.width,
                 height: f.size.height,
+                scale: SCContentFilter::create().with_display(d).with_excluding_windows(&[]).build()
+                    .map(|filter| filter.point_pixel_scale().max(1.0) as f64).unwrap_or(1.0),
                 is_main,
             }
         })

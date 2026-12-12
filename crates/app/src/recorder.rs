@@ -179,6 +179,7 @@ pub enum Action {
     Quit,
     OpenProject(PathBuf),
     PickArea,
+    EditAreaSize,
     HoverWindow(Option<WindowInfo>),
     ShowPermissions,
 }
@@ -192,6 +193,7 @@ pub struct Recorder {
     pub window_title: String,
     /// The picked area in global logical points.
     pub area: Option<PRect>,
+    pub area_ratio: Option<(u32, u32)>,
     /// True while an editor window is open and the bar is parked out of sight.
     pub parked: bool,
     pub permissions: Permissions,
@@ -234,6 +236,7 @@ impl Recorder {
             window: None,
             window_title: String::new(),
             area: None,
+            area_ratio: prefs.vertical.then_some((9, 16)),
             parked: false,
             permissions: Permissions::default(),
             perms_at: None,
@@ -347,6 +350,16 @@ impl Recorder {
             Some(Ok(s)) => &s.windows,
             _ => &[],
         }
+    }
+
+    pub fn area_display(&self) -> Option<&DisplayInfo> {
+        self.displays().iter().find(|d| Some(d.id) == self.display && d.width > 0.0 && d.height > 0.0)
+    }
+
+    fn area_dimensions(&self) -> Option<String> {
+        if self.mode != Mode::Area { return None; }
+        let (w, h) = crate::area::pixels(self.area?, self.area_display()?.scale);
+        Some(crate::area::text::strings().pixel_dimensions(w, h))
     }
 
     /// Everything needed to start, from the current selections.
@@ -541,7 +554,10 @@ impl Recorder {
                 self.window = Some(id);
                 self.window_title = title;
             }
-            MenuAction::PickDisplay(id) => self.display = Some(id),
+            MenuAction::PickDisplay(id) => {
+                if self.display != Some(id) { self.area = None; }
+                self.display = Some(id);
+            }
             MenuAction::Resolution(v) => prefs.max_long_side = v,
             MenuAction::Fps(f) => prefs.fps = f,
             MenuAction::CameraOff => prefs.camera = false,
@@ -662,6 +678,16 @@ impl Recorder {
             kit::spaced_text(ui, Pos2::new(x + 2.0, cap_top), &text.to_uppercase(), 9.5, MUTED, 1.14);
         };
         group_caption(ui, x, "Capture");
+        if let Some(size) = self.area_dimensions() {
+            let size_button = Rect::from_min_size(Pos2::new(x + 65.0, cap_top - 5.0), Vec2::new(136.0, 20.0));
+            let resp = ui.interact(size_button, ui.id().with("area-size"), Sense::click());
+            let text = crate::area::text::strings();
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text.edit_size));
+            ui.painter().text(size_button.left_center(), Align2::LEFT_CENTER, format!("{size}  ▾"), kit::font(12.0), ACCENT_2);
+            if resp.on_hover_text(text.edit_size_hint).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                action = Action::EditAreaSize;
+            }
+        }
         let seg_y = cap_top + 17.0;
         let modes = [(Mode::Display, "Display", "monitor"), (Mode::Window, "Window", "window"), (Mode::Area, "Area", "area"), (Mode::Camera, "Camera", "camera")];
         let widths: Vec<f32> = modes.iter().map(|(_, l, _)| 10.0 * 2.0 + 17.0 + 7.0 + kit::text_width(ui, l, 12.5) + 1.0).collect();
@@ -741,7 +767,7 @@ impl Recorder {
             self.toggle_menu(MenuKind::Quality, items, (r.min.x - left0).clamp(8.0, BAR_W - 320.0));
         }
         x += r.width() + 6.0;
-        if matches!(self.mode, Mode::Area | Mode::Camera) {
+        if self.mode == Mode::Camera || (self.mode == Mode::Area && self.area_display().is_none()) {
             let tip = if self.mode == Mode::Camera { "Record vertically (9:16), like a phone video" } else { "Keep the area 9:16 while you draw it" };
             let (r, resp) = toggle_chip(ui, Pos2::new(x, oy), "9:16", prefs.vertical);
             if resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -952,6 +978,9 @@ impl Recorder {
         let left = 3.0 - started.elapsed().as_secs_f32();
         let n = left.ceil().max(1.0) as u32;
         ui.painter().text(Pos2::new(bar.min.x + 60.0, bar.center().y), Align2::CENTER_CENTER, n.to_string(), egui::FontId::proportional(30.0), TEXT);
+        if let Some(size) = self.area_dimensions() {
+            ui.painter().text(Pos2::new(bar.min.x + 60.0, bar.bottom() - 3.0), Align2::CENTER_BOTTOM, size, kit::font(10.0), LABEL);
+        }
         ui.ctx().request_repaint_after(Duration::from_millis(50));
         let mut a = Action::None;
         if stop_button(ui, bar, "Cancel", 0.0).clicked() {
@@ -981,7 +1010,12 @@ impl Recorder {
         let text = if finishing { "Saving…".to_string() } else { format!("{}:{:02}", secs / 60, secs % 60) };
         let g = ui.painter().layout_no_wrap(text, kit::font(18.0), TEXT);
         let w = g.size().x;
-        ui.painter().galley(Pos2::new(x, cy - g.size().y / 2.0), g, TEXT);
+        let area_size = self.area_dimensions();
+        let clock_y = if area_size.is_some() { cy - 7.0 } else { cy };
+        ui.painter().galley(Pos2::new(x, clock_y - g.size().y / 2.0), g, TEXT);
+        if let Some(size) = area_size {
+            ui.painter().text(Pos2::new(x, cy + 14.0), Align2::LEFT_CENTER, size, kit::font(11.0), LABEL);
+        }
         x += w + 14.0;
         if !finishing {
             if let Some(s) = &self.stats {
