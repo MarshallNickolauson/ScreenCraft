@@ -7,6 +7,17 @@ use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Stroke, Stro
 use screencraft_capture::DisplayInfo;
 use screencraft_core::project::Rect as PRect;
 
+pub(crate) mod handles;
+pub(crate) mod size;
+pub(crate) mod text;
+mod work_area;
+
+use work_area::popup_work_area;
+
+pub(crate) fn pixels(area: PRect, scale: f64) -> (u32, u32) {
+    ((area.width * scale).round() as u32, (area.height * scale).round() as u32)
+}
+
 pub enum Outcome {
     Pending,
     Picked(PRect),
@@ -16,12 +27,11 @@ pub enum Outcome {
 pub struct Picker {
     display: Option<DisplayInfo>,
     drag: Option<(Pos2, Pos2)>,
-    /// Width / height the drawn area must keep (9:16 for a vertical video).
-    ratio: Option<f32>,
+    ratio: Option<(u32, u32)>,
 }
 
 impl Picker {
-    pub fn new(display: Option<DisplayInfo>, ratio: Option<f32>) -> Self {
+    pub fn new(display: Option<DisplayInfo>, ratio: Option<(u32, u32)>) -> Self {
         Self { display, drag: None, ratio }
     }
 
@@ -31,6 +41,7 @@ impl Picker {
 
     pub fn show(&mut self, ctx: &egui::Context) -> Outcome {
         let (x, y, w, h) = self.display.as_ref().map(|d| (d.x as f32, d.y as f32, d.width as f32, d.height as f32)).unwrap_or((0.0, 0.0, 1440.0, 900.0));
+        let scale = self.display.as_ref().map_or(1.0, |d| d.scale);
         let builder = ViewportBuilder::default()
             .with_title("Select area")
             .with_position(Pos2::new(x, y))
@@ -57,19 +68,20 @@ impl Picker {
                 let resp = ui.allocate_rect(full, egui::Sense::click_and_drag());
                 let painter = ui.painter();
                 if resp.drag_started() {
-                    if let Some(p) = resp.interact_pointer_pos() {
+                    if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
                         *drag = Some((p, p));
                     }
                 }
-                if resp.dragged() {
+                if resp.dragged() || resp.drag_stopped() {
                     if let (Some(d), Some(p)) = (drag.as_mut(), resp.interact_pointer_pos()) {
                         let p = p.clamp(full.min, full.max);
                         d.1 = match ratio {
-                            Some(r) => {
+                            Some((rw, rh)) => {
+                                let r = rw as f32 / rh as f32;
                                 // keep the shape: take the larger of the two sizes the pointer implies
                                 let (dx, dy) = (p.x - d.0.x, p.y - d.0.y);
                                 let (w, h) = (dx.abs(), dy.abs());
-                                let (mut w2, mut h2) = if h > 0.0 && w / h.max(1.0) > r { (h * r, h) } else { (w, w / r) };
+                                let (mut w2, mut h2) = if w >= h * r { (w, w / r) } else { (h * r, h) };
                                 // stay on the screen, keeping the shape
                                 let room_x = if dx >= 0.0 { full.max.x - d.0.x } else { d.0.x - full.min.x };
                                 let room_y = if dy >= 0.0 { full.max.y - d.0.y } else { d.0.y - full.min.y };
@@ -99,7 +111,7 @@ impl Picker {
                         for w in corners.windows(2) {
                             painter.extend(egui::Shape::dashed_line(&[w[0], w[1]], Stroke::new(2.0, ACCENT_2), 6.0, 4.0));
                         }
-                        let label = format!("{} × {}", sel.width().round(), sel.height().round());
+                        let label = text::strings().pixel_dimensions((sel.width() as f64 * scale).round() as u32, (sel.height() as f64 * scale).round() as u32);
                         let tw = kit::text_width(ui, &label, 12.0) + 16.0;
                         let lr = Rect::from_min_size(Pos2::new(sel.min.x, (sel.min.y - 26.0).max(2.0)), Vec2::new(tw, 22.0));
                         painter.rect_filled(lr, CornerRadius::same(4), ACCENT);
@@ -110,8 +122,9 @@ impl Picker {
                     }
                 }
                 // hint
-                let msg = if ratio.is_some() { "Drag to select a vertical (9:16) area · Esc to cancel" } else { "Drag to select the area to record · Esc to cancel" };
-                let tw = kit::text_width(ui, msg, 12.0) + 28.0;
+                let msg = ratio.map_or_else(|| "Drag to select the area to record · Esc to cancel".to_owned(),
+                    |(w, h)| format!("Drag to select a {w}:{h} area · Esc to cancel"));
+                let tw = kit::text_width(ui, &msg, 12.0) + 28.0;
                 let hr = Rect::from_min_size(Pos2::new(full.center().x - tw / 2.0, full.min.y + 24.0), Vec2::new(tw, 34.0));
                 painter.rect_filled(hr, CornerRadius::same(8), PANEL);
                 painter.rect_stroke(hr, CornerRadius::same(8), Stroke::new(1.0, LINE_2), StrokeKind::Inside);
@@ -121,7 +134,11 @@ impl Picker {
                     if let Some((a, b)) = drag.take() {
                         let sel = Rect::from_two_pos(a, b);
                         if sel.width() >= 24.0 && sel.height() >= 24.0 {
-                            out = Outcome::Picked(PRect { x: (origin.0 + sel.min.x) as f64, y: (origin.1 + sel.min.y) as f64, width: sel.width() as f64, height: sel.height() as f64 });
+                            let width = f64::from(sel.width().min(w));
+                            let height = f64::from(sel.height().min(h));
+                            let left = f64::from(origin.0 + sel.min.x).clamp(f64::from(x), f64::from(x) + f64::from(w) - width);
+                            let top = f64::from(origin.1 + sel.min.y).clamp(f64::from(y), f64::from(y) + f64::from(h) - height);
+                            out = Outcome::Picked(PRect { x: left, y: top, width, height });
                         }
                     }
                 }

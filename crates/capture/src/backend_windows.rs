@@ -43,6 +43,7 @@ pub fn list_sources() -> Result<Sources, String> {
                 y,
                 width,
                 height,
+                scale: d.scale,
                 is_main: d.is_primary,
             }
         })
@@ -187,7 +188,12 @@ impl Capturer for PlatformCapturer {
                 let d = monitors::display(*display).ok_or("display not found")?;
                 let (px, py) = d.to_physical(rect.x, rect.y);
                 let (pw, ph) = (rect.width * d.scale, rect.height * d.scale);
-                (d, (px as i32 - d.phys.0, py as i32 - d.phys.1, pw as i32, ph as i32))
+                let (x, y) = ((px - f64::from(d.phys.0)).round(), (py - f64::from(d.phys.1)).round());
+                let (w, h) = (pw.round(), ph.round());
+                if !(x >= 0.0 && y >= 0.0 && w >= 2.0 && h >= 2.0 && x + w <= f64::from(d.phys.2) && y + h <= f64::from(d.phys.3)) {
+                    return Err("The capture area is outside this display. Select it again.".into());
+                }
+                (d, (x as i32, y as i32, w as i32, h as i32))
             }
             Target::Window(id) => {
                 let hwnd = windows::Win32::Foundation::HWND(*id as usize as *mut core::ffi::c_void);
@@ -200,7 +206,8 @@ impl Capturer for PlatformCapturer {
         let (ox, oy) = (phys_crop.0.max(0), phys_crop.1.max(0));
         let cw = (phys_crop.2.min(display.phys.2 - ox)).max(2);
         let ch = (phys_crop.3.min(display.phys.3 - oy)).max(2);
-        let (cw, ch) = ((cw & !1) as u32, (ch & !1) as u32);
+        // An area can contain an odd number of pixels. Only the encoder needs even dimensions.
+        let (cw, ch) = if matches!(req.target, Target::Area { .. }) { (cw as u32, ch as u32) } else { ((cw & !1) as u32, (ch & !1) as u32) };
         let scale = match req.max_long_side {
             Some(m) if m > 0 => (m as f64 / cw.max(ch) as f64).min(1.0),
             _ => 1.0,

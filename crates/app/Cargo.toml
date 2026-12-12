@@ -37,6 +37,9 @@ whisper-rs = "0.16"
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSScreen"] }
 whisper-rs = { version = "0.16", features = ["metal"] }
